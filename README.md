@@ -1,0 +1,379 @@
+# 证书监控 · Cert Monitor
+
+自托管的 HTTPS 证书到期监控与提醒平台。持续探测目标站点的 TLS 证书，
+识别过期、不受信、域名不匹配等问题，并通过邮件或 Webhook 主动推送提醒。
+
+## 功能特性
+
+**证书探测**
+
+- TLS 握手抓取服务端证书链，采集主体、颁发者、序列号、SHA-256 指纹、
+  生效/到期时间、公钥算法与长度、签名算法、协商出的 TLS 协议版本
+- 六种状态判定：`正常` / `即将过期` / `已过期` / `证书链不受信` / `域名不匹配` / `无法连接`
+- 自行构建证书验证路径（名称匹配 + AKID/SKI + 签名校验），能正确处理
+  交叉签名链；不依赖 Node 预构建的 `issuerCertificate` 顺序（它存在循环引用）
+- 支持 SNI 指定与「指定解析 IP」，可监控内网证书与同 IP 多站点场景
+
+**到期预警**
+
+- 默认 30 / 15 / 7 / 3 天多级预警，每档推进单独提醒
+- 每个监控项可覆盖预警阈值，且不会丢失更紧急的档位
+- 检测频率随紧急程度自动提升：3 天内每小时、7 天内每 6 小时
+- 通过指纹比对识别证书是否真的续期，避免把「30 天有效期的自动续期」误报为风险
+
+**调度与通知**
+
+- 自研调度器：错峰 + 随机抖动，避免所有目标同一秒集中探测
+- 并发池控制同时进行的 TLS 握手数量
+- 通知渠道适配器接口，新增渠道不改核心逻辑
+- 已实现：邮件（SMTP）、企业微信群机器人、通用 Webhook（可选 HMAC-SHA256 签名）
+- 事件去重：仅在状态变化、档位推进或证书更新时产生事件，恢复后单独通知
+
+**指标暴露**
+
+- `/metrics` 输出 Prometheus 文本曝光格式 0.0.4，可被 Prometheus 直接抓取
+- 暴露证书剩余天数、检测可达性、状态与严重级别等低基数指标，
+  便于在 Grafana 里画到期趋势并配兜底告警
+- 证书链、SAN、事件详情等结构化信息仍留在 SQLite，不在指标里冗余复制
+
+**界面**
+
+- 总览仪表盘：状态分布、需关注目标、最近事件
+- 监控目标管理：增删改查、一键检测、状态筛选与搜索
+- 批量导入：粘贴域名列表即可批量建项，带实时解析预览
+- 详情页：证书信息、证书链可视化、采集历史、相关事件
+- 事件中心：待处理 / 已处理筛选与确认
+- 通知设置：渠道增删；新建时可先「测试」一条通知，确认能收到再保存
+
+## 批量导入
+
+在「监控目标」页点击「批量导入」，粘贴域名列表即可。解析由后端执行，
+输入时实时显示预览（可导入 / 重复 / 无效各多少条），确认无误后再写入。
+
+支持的写法：
+
+| 写法 | 说明 |
+|---|---|
+| `example.com` | 每行一个域名，端口取默认值，名称取域名 |
+| `example.com, example.org` | 逗号、中文逗号、分号、顿号、空格、制表符均可分隔 |
+| `example.com:8443` | 指定端口 |
+| `[::1]:8443` | IPv6 字面量加端口 |
+| `https://example.com/` | 完整网址：协议、路径、查询串与结尾斜杠都会被忽略 |
+| `https://example.com:8443/path` | 完整网址带端口 |
+| `//example.com` | 协议相对地址 |
+| `官网=www.example.cn` | 显式指定名称（用等号，避免与逗号分隔冲突） |
+| `# 注释` | 以井号或双斜杠开头的行会被忽略，行内 `#` 之后的内容也会被忽略 |
+
+规则说明：
+
+- 名称默认取域名本身；除端口外，其余字段（检查周期、预警阈值、启用状态）统一使用导入时设定的默认值
+- 域名会被归一化（转小写、去掉结尾的点），`example.com` 与 `EXAMPLE.COM.` 视为同一目标
+- 同一批文本内的重复项会自动去重并单独列出
+- 默认跳过系统中已存在的相同「域名 + 端口」，可在导入选项里关闭
+- 单次上限 500 条，超出部分会被截断并提示
+- 网址里的协议只用于校验（只接受 http/https），不参与端口推断：写了端口以条目为准，否则用导入时设定的默认端口
+
+## 技术栈
+
+| 层 | 选型 | 说明 |
+|---|---|---|
+| 后端 | TypeScript + Fastify 5 | |
+| 数据库 | Node 24 内置 `node:sqlite` | 零原生依赖，单文件存储 |
+| 证书解析 | `node:tls` + `node:crypto` | `X509Certificate` 提供链与指纹校验 |
+| 前端 | React 19 + Vite 8 | TypeScript，无 UI 框架依赖 |
+| 通知 | nodemailer + 原生 fetch | |
+
+> 需要 Node.js >= 22.13（`node:sqlite` 在 22.13 之前还需要 `--experimental-sqlite` 标志，启动脚本没传）。
+> 开发环境使用 Node 24.13 验证。
+
+## 目录结构
+
+```
+monitor/
+├── server/                     后端
+│   └── src/
+│       ├── collector/          TLS 采集 + 证书链校验
+│       │   ├── tls.ts           握手取证书、自建验证路径
+│       │   └── oid.ts           DER 解析，提取签名算法
+│       ├── domain/             领域模型
+│       │   ├── types.ts         状态、事件、渠道类型
+│       │   └── evaluator.ts     状态机与阈值评估
+│       ├── db/                  数据层（迁移 + 仓储）
+│       ├── lib/                 纯逻辑工具（批量导入解析、网络地址判定、参数校验、Prometheus 指标渲染）
+│       ├── notifier/            邮件 / Webhook 适配器与派发
+│       ├── scheduler/           错峰调度与并发池
+│       ├── services/            检测编排（采集→评估→事件→通知）
+│       ├── routes/              REST API
+│       └── app.ts / index.ts    应用装配与启动
+└── web/                        前端
+    └── src/
+        ├── pages/               总览 / 监控目标 / 详情 / 事件 / 设置
+        └── components/          布局、徽标、弹窗、批量导入
+scripts/                       运维脚本：备份、守护启动、开机自启
+deploy/                        Linux 部署件：systemd unit 与安装脚本
+DEPLOY.md                      部署手册
+```
+
+## 快速开始
+
+```bash
+# 安装依赖（npm workspaces，一次装齐前后端）
+npm install
+
+# 开发模式：后端 :3000 + 前端 :5173（Vite 代理 /api 到后端）
+npm run dev
+
+# 构建：后端编译到 server/dist，前端产物到 web/dist
+npm run build
+
+# 生产运行：单进程同时提供 API 与前端页面
+npm start
+
+# 单元测试（后端 API 与领域逻辑 + 前端渠道表单逻辑）
+npm test
+```
+
+启动后访问 <http://127.0.0.1:3000>。
+
+长期运行、备份恢复、日志轮转与开机自启等运维操作见 [DEPLOY.md](DEPLOY.md)。
+
+## 一键安装
+
+全新机器上只需要 Node.js（**>= 22.13.0**）与 Git，一条命令拉源码、装依赖、构建并跑起来：
+
+```bash
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
+```
+
+```powershell
+# Windows
+irm https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.ps1 | iex
+```
+
+脚本行为：
+
+| 步骤 | 说明 |
+|---|---|
+| 环境检查 | Node 版本必须 >= 22.13.0（`node:sqlite` 从该版本起无需 `--experimental-sqlite` 标志） |
+| 拉源码 | 默认装到 `~/cert-monitor`；已 clone 过则 `git pull` |
+| 装依赖 | 有 lockfile 用 `npm ci`，失败回退 `npm install` |
+| 构建 | **必须先构建**：后端启动时若找不到 `web/dist` 就不注册静态路由，访问 `/` 会 404 |
+| 启动 | Linux 上有 systemd 且是 root 就装成 systemd 服务；否则用自带守护脚本后台启动 |
+
+常用参数：
+
+```bash
+INSTALL_DIR=/opt/cert-monitor PORT=3100 ./install.sh   # 自定义目录与端口
+./install.sh --no-start                                 # 只装不跑
+./install.sh --systemd                                  # 强制走 systemd
+```
+
+```powershell
+.\install.ps1 -InstallDir D:\apps\cert-monitor -Port 3100
+.\install.ps1 -NoStart                                   # 只装不跑
+```
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `HOST` | `127.0.0.1` | 监听地址。内网访问设为 `0.0.0.0` |
+| `PORT` | `3000` | 监听端口 |
+| `DATA_DIR` | `<repo>/data` | 数据目录 |
+| `DB_PATH` | `<DATA_DIR>/cert-monitor.db` | SQLite 文件路径 |
+| `DEFAULT_PORT` | `443` | 新建监控项的默认端口 |
+| `DEFAULT_FREQUENCY_MINUTES` | `1440` | 默认检查周期（分钟） |
+| `CHECK_CONCURRENCY` | `10` | 并发检测数上限 |
+| `CHECK_TIMEOUT_MS` | `10000` | 单目标握手超时 |
+| `SCHEDULER_TICK_MS` | `30000` | 调度扫描间隔 |
+| `ALLOW_PRIVATE_TARGETS` | `true` | 是否允许监控内网地址 |
+| `CORS_ORIGINS` | 空 | 允许跨域的来源白名单，逗号分隔。默认关闭跨域 |
+| `EMAIL_TIMEOUT_MS` | `15000` | 邮件渠道的连接与收发超时 |
+| `RETENTION_CERTIFICATES_DAYS` | `180` | 证书采集记录保留天数，`0` 表示不清理 |
+| `RETENTION_EVENTS_DAYS` | `90` | 事件记录保留天数，`0` 表示不清理 |
+| `RETENTION_NOTIFICATION_LOGS_DAYS` | `30` | 推送日志保留天数，`0` 表示不清理 |
+| `RETENTION_CLEANUP_INTERVAL_MS` | `21600000` | 清理任务执行间隔（6 小时） |
+| `BASE_URL` | 空 | 对外可访问的站点根地址，用于在通知消息里附带回链 |
+| `BASE_PATH` | `/` | 构建前端时的资源根路径，挂在子路径下时用（如 `/cert-monitor/`） |
+| `VITE_API_BASE` | `/api` | 前端调用接口的根路径，子路径部署时可覆盖 |
+| `LOG_LEVEL` | `info` | 日志级别 |
+
+## API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查 |
+| GET | `/metrics` | Prometheus 指标（文本曝光格式 0.0.4） |
+| GET | `/api/dashboard/summary` | 仪表盘汇总 |
+| GET/POST | `/api/monitors` | 监控项列表 / 新建 |
+| POST | `/api/monitors/bulk/preview` | 批量导入解析预览（不写入） |
+| POST | `/api/monitors/bulk` | 批量导入 |
+| GET/PATCH/DELETE | `/api/monitors/:id` | 监控项详情 / 修改 / 删除 |
+| POST | `/api/monitors/:id/check` | 立即检测一次 |
+| GET | `/api/monitors/:id/certificates` | 证书采集历史 |
+| GET | `/api/events` | 事件列表（可按 `monitorId`、`acknowledged` 过滤） |
+| POST | `/api/events/:id/ack` | 确认事件 |
+| GET/POST | `/api/channels` | 通知渠道列表 / 新建 |
+| PATCH/DELETE | `/api/channels/:id` | 修改 / 删除渠道 |
+| POST | `/api/channels/test` | 用未保存的配置发送测试通知（不写入渠道与推送日志） |
+| POST | `/api/channels/:id/test` | 用已保存的渠道发送测试通知（写入推送日志） |
+
+## 状态判定规则
+
+多个问题可能同时存在（如证书既不受信又将在 2 天后过期）。系统会收集所有候选项，
+按「严重级别优先、同级按状态权重」选出主状态，避免常驻问题掩盖紧急问题。
+
+| 状态 | 判定条件 | 级别 |
+|---|---|---|
+| `expired` | 到期时间早于当前时间 | 严重 |
+| `hostname_mismatch` | 证书 SAN/CN 不包含监控域名 | 严重 |
+| `untrusted_chain` | 链无法回溯到系统受信任的根，或为自签名 | 警告 |
+| `expiring_soon` | 命中预警档位（≤3 天为严重，≤15 天为警告，其余提示） | 按档位 |
+| `unreachable` | 端口不通、DNS 失败或握手失败 | 严重 |
+| `healthy` | 以上均不成立 | 提示 |
+
+## Prometheus 指标
+
+后端在根路径暴露 `/metrics`，输出 Prometheus 文本曝光格式 0.0.4
+（`Content-Type: text/plain; version=0.0.4; charset=utf-8`），
+可直接被 Prometheus 抓取，也能在 Grafana 里画证书到期趋势图。
+
+设计原则：**只暴露「数值 + 低基数标签」**。证书链、SAN 列表、事件详情这类结构化信息
+仍然留在 SQLite 里，不在指标里冗余复制。
+
+| 指标 | 类型 | 标签 | 含义 |
+|---|---|---|---|
+| `cert_monitors` | gauge | — | 监控项总数 |
+| `cert_monitors_enabled` | gauge | — | 已启用的监控项数 |
+| `cert_monitors_by_status` | gauge | `status` | 按状态统计的监控项数（6 状态 + `unchecked`） |
+| `cert_events` | gauge | `type` | 按事件类型统计的事件数 |
+| `cert_events_unacknowledged` | gauge | — | 尚未确认的事件数 |
+| `cert_notification_logs` | gauge | `status`, `channel_type` | 按推送结果与渠道类型统计的通知记录数 |
+| `cert_monitor_up` | gauge | `id`, `host`, `port`, `name`, `enabled` | 上次检测是否成功（1 成功，0 失败或从未检测） |
+| `cert_days_remaining` | gauge | 同上 | 证书剩余天数，**负数表示已过期** |
+| `cert_expires_at_timestamp_seconds` | gauge | 同上 | 证书到期时间的 Unix 时间戳 |
+| `cert_last_check_timestamp_seconds` | gauge | 同上 | 上次检测时间的 Unix 时间戳 |
+| `cert_status` | gauge | 同上 + `status` | 当前状态，one-hot：当前状态为 1，其余为 0 |
+| `cert_severity` | gauge | 同上 + `severity` | 当前严重级别，one-hot |
+
+几个约定：
+
+- **状态用 one-hot 表达**，所以 `count(cert_status) by (status)`、
+  `cert_status{status="expired"} == 1` 这类查询可以直接写。
+- **`cert_monitor_up` 的口径是「能不能拿到证书」**：`expired`、
+  `untrusted_chain`、`hostname_mismatch` 都说明握手成功拿到了证书，仍记 1；
+  只有 `unreachable` 与从未检测记 0。
+- **取不到值就不产出样本**。从未检测或无法连接时不会出现 `cert_days_remaining`，
+  让这条时间序列在 Prometheus 里自然过期，而不是写一个假的 0。
+- **`name` 是展示用标签**，改名会产生新的时间序列；`id` 是稳定标识。
+
+Prometheus 抓取配置示例：
+
+```yaml
+scrape_configs:
+  - job_name: cert-monitor
+    static_configs:
+      - targets: ['127.0.0.1:3000']
+```
+
+告警规则示例（放进 Prometheus 的 `rule_files`）：
+
+```yaml
+groups:
+  - name: cert-monitor
+    rules:
+      - alert: CertificateExpiringSoon
+        expr: cert_days_remaining < 15 and cert_days_remaining >= 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.name }} ({{ $labels.host }}) 证书将在 {{ $value | humanizeDuration }} 后到期'
+      - alert: CertificateUnreachable
+        expr: cert_monitor_up == 0
+        for: 10m
+```
+
+> 本项目自己的通知渠道（企业微信 / 邮件 / Webhook）依然更精细，
+> 它能识别「指纹没变」这种假续期；Prometheus 规则适合作为补充看板与兜底告警。
+
+## 通知渠道
+
+在「通知设置」页添加渠道，支持三类：
+
+### 企业微信群机器人
+
+1. 在目标企业微信群里「添加群机器人」，复制生成的 webhook 地址
+2. 把**完整地址**直接粘贴进「机器人 Webhook 地址」输入框
+   （如 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx`），
+   系统会自动从地址里取出 `key` 参数；只填 key 也能用
+3. 消息类型默认 Markdown，可按下面的方式自定义模板
+
+实现上有两点需要留意：
+
+- **企业微信在业务失败时同样返回 HTTP 200**，错误信息在响应体的 `errcode` 里。
+  因此适配器会解析 `errcode` 判断成败，只看 HTTP 状态码会把失败误当成功。
+  常见错误码已内置中文提示（如 93000 无效 key、45009 超出频率限制）。
+- 消息中的引用块字段必须连续（中间不能有空行），否则企业微信会把引用拆成多段。
+  这条规则有单元测试守着。
+
+频率限制为每个机器人每分钟 20 条。
+
+#### 自定义消息模板
+
+Markdown 模式下可以编辑模板，用 `{{占位符}}` 引用字段：
+
+| 占位符 | 含义 | | 占位符 | 含义 |
+|---|---|---|---|---|
+| `{{title}}` | 事件标题 | | `{{expires_at}}` | 证书到期时间 |
+| `{{monitor_name}}` | 监控名称 | | `{{days_remaining}}` | 剩余天数 |
+| `{{host}}` | 域名或 IP | | `{{fingerprint}}` | 证书指纹 |
+| `{{port}}` | 端口 | | `{{occurred_at}}` | 事件发生时间 |
+| `{{status}}` | 状态（中文） | | `{{message}}` | 检测结论 |
+| `{{status_raw}}` | 状态（英文标识） | | `{{link}}` | 监控详情页链接 |
+| `{{severity}}` | 严重级别（中文） | | `{{status_color}}` | 企业微信字体颜色 |
+| `{{severity_raw}}` | 严重级别（英文标识） | | | |
+
+规则：
+
+- **某一行的占位符取到空值时，这一行整体不显示**。
+  例如 `> **到期时间**：{{expires_at}}` 在没有到期时间时会自然消失，而不是留下一行空标签。
+- 未识别的占位符原样保留，拼错时不会静默丢内容。
+- 模板留空则使用默认模板；界面上提供占位符快捷按钮和「恢复默认模板」。
+- 模板按渠道保存，不同的群可以用不同版式。
+
+### 邮件（SMTP）
+
+填写 SMTP 主机、端口、账号、发件人与收件人。465 端口通常需要勾选 SSL 直连。
+
+### 通用 Webhook
+
+以 JSON POST 推送事件详情，填写回调地址即可。配置密钥后会附带
+`X-Cert-Monitor-Signature: sha256=<签名>` 请求头，接收方可据此验签。
+
+### 消息里的回链
+
+设置环境变量 `BASE_URL`（如 `http://127.0.0.1:3000`）后，企业微信消息底部会附带
+「查看监控详情」链接，直接跳转到对应监控项。留空则不附带。
+
+
+
+本项目定位为**本机 / 内网自用**，未内置登录鉴权。若后续要开放给外部用户，
+必须先补上认证，并注意：
+
+- 监控器会主动连接任意地址，等价于一个开放的网络探测器。
+  `ALLOW_PRIVATE_TARGETS=false` 可禁止解析到内网与保留地址，
+  但仅对填写的 `resolve_ip` 生效，域名解析结果需在 DNS 层面管控。
+- 通知渠道中的 SMTP 密码、Webhook 密钥与企业微信机器人 key 存储在 SQLite 中，
+  接口返回时会被脱敏为 `***`，但数据库文件本身需按敏感文件保管。
+- Webhook 签名算法为 HMAC-SHA256，请求头 `X-Cert-Monitor-Signature`，
+  接收方可据此验签。
+
+## 已知限制
+
+- 探测方式是 TLS 握手，不覆盖 OCSP 吊销状态与 CT 日志透明度。
+- 不做主动的 HTTP 探测，端口连通性以外的问题（如后端服务异常）无法发现。
+- 单实例调度，未做分布式锁；多副本部署会重复检测与重复通知。
+- 证书链展示为验证路径，其中可能包含系统信任库补齐的签发者，
+  不完全等于服务器实际下发的链长度。

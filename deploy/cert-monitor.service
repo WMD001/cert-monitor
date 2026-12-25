@@ -1,0 +1,46 @@
+[Unit]
+Description=证书监控（Cert Monitor）—— HTTPS 证书到期监控与提醒
+Documentation=file:///opt/cert-monitor/DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+# 崩溃循环保护：10 分钟内最多重启 10 次，否则放弃并等人工介入
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=certmon
+Group=certmon
+WorkingDirectory=/opt/cert-monitor
+EnvironmentFile=/etc/cert-monitor/cert-monitor.env
+
+# 只跑后端：前端构建产物由同一个进程托管
+ExecStart=/usr/bin/node --no-warnings=ExperimentalWarning server/dist/index.js
+
+# 崩溃自动重启。退避间隔由 systemd 控制，
+# 配合上面的 StartLimitBurst 不会像裸守护脚本那样把磁盘写满
+Restart=always
+RestartSec=5
+
+# 优雅停机：先发 SIGTERM 给应用，等它自己收尾
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=20
+
+# 日志交给 journald，轮转由 systemd 负责，不需要自己切文件
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cert-monitor
+
+# 加固：服务只需要写 data 目录
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/opt/cert-monitor/data
+
+[Install]
+WantedBy=multi-user.target

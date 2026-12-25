@@ -1,0 +1,394 @@
+# 部署手册（证书监控服务）
+
+本项目是一个单进程部署的 HTTPS 证书监控系统：后端（Fastify + node:sqlite）同时托管前端（React 构建产物）。
+本文件覆盖构建顺序、启动方式、环境变量、备份恢复、日志轮转、数据保留与故障排查。
+
+> 运行环境：Node.js **>= 22.13.0**（`node:sqlite` 自该版本起无需 `--experimental-sqlite` flag）。
+> 项目无 Docker 依赖，全部以本机进程方式运行。
+
+---
+
+## 1. 构建顺序（必须先构建再启动）
+
+**后端启动时只有在 `web/dist` 存在时才会注册静态路由**，否则访问 `/` 会直接 404。
+因此标准顺序是：
+
+```powershell
+# 在项目根目录
+npm install
+npm run build          # 先构建 server/dist 与 web/dist
+npm start              # 再启动后端
+```
+
+`npm run build` 等价于依次执行：
+
+| 工作区 | 命令 | 产物 |
+| --- | --- | --- |
+| `server` | `tsc -p tsconfig.build.json` | `server/dist/index.js` |
+| `web` | `vite build` | `web/dist/` |
+
+校验产物是否齐全：
+
+```powershell
+Test-Path .\server\dist\index.js   # 应为 True
+Test-Path .\web\dist\index.html    # 应为 True
+```
+
+---
+
+## 2. 启动方式
+
+### 2.1 开发模式（前后端分离，带热更新）
+
+```powershell
+npm run dev
+```
+
+- 后端：`tsx watch src/index.ts`，默认 http://127.0.0.1:3000
+- 前端：Vite 开发服务器（默认 http://127.0.0.1:5173），接口反向代理到后端
+
+### 2.2 生产模式（单进程）
+
+```powershell
+npm run build
+npm start
+```
+
+等价于 `node server/dist/index.js`（已带 `--no-warnings=ExperimentalWarning`）。
+后端同时提供 API 与前端静态资源，访问 http://127.0.0.1:3000 即可。
+
+### 2.3 守护脚本（推荐用于长期运行）
+
+守护脚本负责三件事：**进程守护**（崩溃自动重启）、**日志按天切分**、**pid 文件**。
+
+```powershell
+# 前台运行守护进程（Ctrl+C 停止）
+.\scripts\run-server.ps1
+
+# 后台运行，立即返回
+.\scripts\run-server.ps1 -Detach
+
+# 查看运行状态
+.\scripts\run-server.ps1 -Status
+
+# 停止服务
+.\scripts\run-server.ps1 -Stop
+```
+
+Linux / macOS：
+
+```bash
+./scripts/run-server.sh            # 前台
+./scripts/run-server.sh --detach   # 后台
+./scripts/run-server.sh --status
+./scripts/run-server.sh --stop
+```
+
+守护行为说明：
+
+- 子进程退出后自动重启，**重启间隔至少 10 秒并逐次增大**（10s → 20s → 40s → 80s → 160s → 最长 5 分钟），
+  避免崩溃循环把磁盘写满；进程连续稳定运行超过 5 分钟后退避重新从 10 秒开始。
+- 启动前会检查 `web/dist` 与 `server/dist/index.js`，缺失时直接报错并提示先执行 `npm run build`。
+- pid 文件：`data/server.pid`（JSON，含守护进程 pid 与服务进程 pid），停止/查看状态都基于它。
+
+### 2.4 Windows 开机自启（可选）
+
+```powershell
+# 注册登录时自动启动的计划任务（可重复执行，重复执行即覆盖）
+powershell -ExecutionPolicy Bypass -File .\scripts\install-task.ps1
+
+# 卸载
+powershell -ExecutionPolicy Bypass -File .\scripts\install-task.ps1 -Uninstall
+```
+
+任务使用任务计划程序（`Register-ScheduledTask`）注册为「登录时」触发，执行 `scripts\run-server.ps1`。
+注册脚本会检查 node 是否可用、前端产物是否已构建，并以中文给出明确错误；重复执行不会产生重复任务。
+
+### 2.5 Linux + systemd（Linux 机器上的推荐方式）
+
+Linux 上不要用 `run-server.sh` 那套自带守护的脚本——**systemd 本身就提供进程守护与日志轮转**，
+用它更干净：崩溃自动重启由 `Restart=always` 负责，日志直接进 journald（不用自己切文件）。
+
+#### 第 1 步：把项目放到机器上
+
+```bash
+sudo mkdir -p /opt/cert-monitor
+sudo cp -r <本地项目目录>/. /opt/cert-monitor/
+cd /opt/cert-monitor
+sudo npm install
+sudo npm run build          # 必须先构建：缺 web/dist 时访问 / 会 404
+```
+
+#### 第 2 步：装成 systemd 服务
+
+```bash
+cd /opt/cert-monitor
+sudo ./deploy/install-systemd.sh                 # 建账户、放 unit、授权数据目录、启用并启动
+sudo ./deploy/install-systemd.sh --with-cron     # 顺带装每日凌晨 3 点的备份定时任务
+```
+
+脚本做的事：
+
+| 步骤 | 说明 |
+| --- | --- |
+| 前置检查 | Node 版本 >= 22.13.0、`server/dist/index.js` 与 `web/dist/index.html` 存在 |
+| 服务账户 | 建系统账户 `certmon`（nologin 登录） |
+| 数据目录 | 建 `/opt/cert-monitor/data` 并授权给该账户 |
+| 环境变量 | 生成 `/etc/cert-monitor/cert-monitor.env`（已存在则不覆盖），权限 640 |
+| unit 文件 | 装到 `/etc/systemd/system/cert-monitor.service`，路径按实际目录改写 |
+| 备份定时 | `--with-cron` 时加一条 `0 3 * * *` 的备份任务 |
+
+卸载：`sudo ./deploy/install-systemd.sh --uninstall`（停服务、删 unit 与 env，**保留数据目录**）。
+
+#### 第 3 步：改配置
+
+```bash
+sudo vi /etc/cert-monitor/cert-monitor.env
+sudo systemctl restart cert-monitor.service
+```
+
+#### 日常运维命令
+
+```bash
+systemctl status cert-monitor.service         # 状态
+systemctl restart cert-monitor.service        # 重启
+journalctl -u cert-monitor.service -f         # 实时日志
+journalctl -u cert-monitor.service -p err     # 只看错误
+journalctl -u cert-monitor.service --since today
+```
+
+#### 几个 Linux 特有的注意点
+
+- **日志不用自己管**：走 systemd 时 stdout/stderr 进 journald，轮转由 journald 负责，
+  `data/logs/` 不会再产生文件（那套按天切分只在用 `run-server.sh` 自带守护时才生效）。
+- **文件权限**：`ProtectSystem=strict` 让整个系统只读，只有 `data` 目录可写。
+  升级后如果新加了要写盘的目录，记得同步改 unit 里的 `ReadWritePaths=`。
+- **不要用 root 跑**：unit 里固定用 `certmon` 账户。手动 `npm start` 时也建议用普通账户。
+- **防火墙**：只在本机访问不用管；要给内网同事用，按需放行端口
+  （`sudo firewall-cmd --add-port=3000/tcp --permanent && sudo firewall-cmd --reload`，
+  Debian/Ubuntu 用 `sudo ufw allow 3000/tcp`）。
+- **SELinux**（RHEL/CentOS/Fedora）：若日志里出现权限拒绝，
+  `sudo semanage fcontext -a -t var_lib_t '/opt/cert-monitor/data(/.*)?' && sudo restorecon -Rv /opt/cert-monitor/data`。
+- **备份**：`--with-cron` 装的定时任务等价于
+  `0 3 * * * certmon /usr/bin/node /opt/cert-monitor/scripts/backup.mjs --keep 14`，
+  备份落在 `data/backups/`，只保留最近 14 份。恢复步骤见第 4 节。
+
+---
+
+## 3. 环境变量清单
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PORT` | `3000` | 后端监听端口 |
+| `HOST` | `127.0.0.1` | 监听地址；需要内网访问时设为 `0.0.0.0` |
+| `DATA_DIR` | `<仓库>/data` | 数据目录（日志、备份、pid 文件都在这里） |
+| `DB_PATH` | `<DATA_DIR>/cert-monitor.db` | SQLite 数据库文件路径 |
+| `LOG_LEVEL` | `info` | Fastify 日志级别（`fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent`） |
+| `BASE_URL` | 空 | 对外可访问的站点根地址，用于通知消息里附带回到面板的链接，例如 `http://127.0.0.1:3000`；留空则不带链接 |
+| `ALLOW_PRIVATE_TARGETS` | `true` | 是否允许检测内网/私网地址；对外开放时应设为 `false` |
+| `CORS_ORIGINS` | 空 | 允许跨域访问的来源白名单，多个用逗号分隔；留空即完全关闭 CORS |
+| `RETENTION_CERTIFICATES_DAYS` | `180` | 证书采集记录保留天数；`0` 或负数表示不清理 |
+| `RETENTION_EVENTS_DAYS` | `90` | 事件记录保留天数；`0` 或负数表示不清理 |
+| `RETENTION_NOTIFICATION_LOGS_DAYS` | `30` | 推送日志保留天数；`0` 或负数表示不清理 |
+| `RETENTION_CLEANUP_INTERVAL_MS` | `21600000`（6 小时） | 历史数据清理的执行间隔（毫秒） |
+| `EMAIL_TIMEOUT_MS` | `15000` | 邮件渠道的连接与收发超时 |
+| `BASE_PATH` | `/` | **构建时**变量：前端资源根路径，挂在子路径下时用（如 `/cert-monitor/`） |
+| `VITE_API_BASE` | `/api` | **构建时**变量：前端调用接口的根路径，子路径部署时可覆盖 |
+
+另有脚本专用变量：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `BACKUP_KEEP` | `14` | 备份保留份数（等价于 `--keep`） |
+| `LOG_KEEP_DAYS` | `30` | 日志保留天数（等价于 `--log-keep-days`） |
+
+示例（PowerShell）：
+
+```powershell
+$env:PORT = '3100'
+$env:HOST = '0.0.0.0'
+$env:BASE_URL = 'http://192.168.1.10:3100'
+$env:RETENTION_EVENTS_DAYS = '180'
+npm start
+```
+
+---
+
+## 4. 备份与恢复
+
+### 4.1 为什么不能只复制 `.db` 文件
+
+数据库跑在 **WAL 模式**下：已提交的数据可能还留在 `cert-monitor.db-wal` 里，
+只复制 `cert-monitor.db` 会得到一份**落后于线上**的文件（甚至丢掉刚产生的记录）。
+要拿到一致快照，只有两种正确做法：
+
+1. `VACUUM INTO '目标文件'`（本项目脚本采用的方式，产出**单文件**自洽快照）；
+2. 同时复制 `.db`、`-wal`、`-shm` 三个文件（恢复时必须放在一起，且顺序要一致）。
+
+> 结论：**不要用文件复制的方式做备份**，请使用下面的备份脚本。
+
+### 4.2 执行备份
+
+```powershell
+# 默认备份到 data\backups\cert-monitor-<YYYYMMDD-HHmmss>.db，保留最近 14 份
+.\scripts\backup.ps1
+
+# 保留最近 30 份
+.\scripts\backup.ps1 -Keep 30
+
+# 指定输出路径
+.\scripts\backup.ps1 -Out D:\backup\cert-monitor-2026-12-25.db
+```
+
+Linux / macOS：
+
+```bash
+./scripts/backup.sh
+./scripts/backup.sh --keep 30
+./scripts/backup.sh --out /var/backups/cert-monitor.db
+```
+
+也可以直接调用 Node 脚本（零依赖，`scripts/backup.mjs`）：
+
+```bash
+node scripts/backup.mjs --keep 30 --out /path/to/backup.db
+```
+
+脚本要点：
+
+- 以**只读**方式打开线上库，用 `VACUUM INTO` 生成一致性快照；服务运行中（库被占用）也能正常备份。
+- 备份完成后立即做 `PRAGMA integrity_check` 校验，并打印表数量与监控项条数。
+- 自动清理旧备份，只保留最近 N 份（按文件名时间戳排序，只删 `cert-monitor-<时间戳>.db` 命名的文件）。
+- 目标文件已存在时会报错退出（`VACUUM INTO` 不允许覆盖），不会破坏已有文件。
+
+备份文件清单示例：
+
+```
+data/backups/cert-monitor-20261225-151834.db   53 KB   完整性 ok
+```
+
+### 4.3 从备份恢复（**必须先停服**）
+
+> **恢复前必须停止服务**，否则运行中的进程会继续写 WAL / 持有文件句柄，
+> 恢复出来的库会被旧数据覆盖，甚至损坏。
+
+```powershell
+# 1) 停服（二选一）
+.\scripts\run-server.ps1 -Stop
+# 或直接结束占用端口的进程
+Get-NetTCPConnection -LocalPort 3000 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
+
+# 2) 备份当前库（保险起见，可选）
+.\scripts\backup.ps1 -Out D:\backup\before-restore.db
+
+# 3) 用备份覆盖数据库文件，并清掉残留的 WAL/SHM
+$backup = 'D:\workspace_owner\monitor\data\backups\cert-monitor-20261225-151834.db'
+Copy-Item $backup '.\data\cert-monitor.db' -Force
+Remove-Item '.\data\cert-monitor.db-wal','.\data\cert-monitor.db-shm' -ErrorAction SilentlyContinue
+
+# 4) 重启
+npm start
+```
+
+Linux / macOS 的对应命令：
+
+```bash
+./scripts/run-server.sh --stop
+cp data/backups/cert-monitor-20261225-151834.db data/cert-monitor.db
+rm -f data/cert-monitor.db-wal data/cert-monitor.db-shm
+npm start
+```
+
+> 注意：第 3 步中删除 `-wal` / `-shm` 是必须的——
+> 旧 WAL 里残留的数据与恢复出来的库不一致，会让数据库回到「备份之前」的状态。
+
+---
+
+## 5. 日志位置与轮转策略
+
+| 内容 | 位置 |
+| --- | --- |
+| 守护脚本运行时的日志 | `data/logs/server-YYYY-MM-DD.log` |
+| 错误与堆栈 | `data/logs/server-error-YYYY-MM-DD.log` |
+| 旧版直连重定向的日志 | `data/server.log`、`data/server-error.log`（不再增长，历史文件可自行删除） |
+
+轮转规则：
+
+- **按天切分**：文件名带日期，跨天时守护进程自动切换到新日期的文件，旧文件保留不动。
+- **自动清理**：超过保留天数的旧日志会被删除，默认 **30 天**；只匹配 `server-<日期>.log` /
+  `server-error-<日期>.log` 两种命名，其它文件一律不动。
+- 自定义保留天数：
+
+```powershell
+.\scripts\run-server.ps1 -LogKeepDays 14
+```
+
+```bash
+./scripts/run-server.sh --log-keep-days 14
+```
+
+查看日志：
+
+```powershell
+Get-Content .\data\logs\server-2026-12-25.log -Encoding UTF8 -Tail 100
+Get-Content .\data\logs\server-error-2026-12-25.log -Encoding UTF8 -Tail 100
+```
+
+> 提示：Windows PowerShell 5.1 读取 UTF-8 日志请显式加 `-Encoding UTF8`，否则中文会显示为乱码。
+
+---
+
+## 6. 数据保留策略
+
+历史表只增不减，服务内置清理任务：**启动时先清理一次，之后每 6 小时执行一次**；
+清理失败只记录日志，**不会影响调度与检测**（异常被捕获并打印到错误日志）。
+
+| 表 | 依据字段 | 默认保留 | 环境变量 |
+| --- | --- | --- | --- |
+| `certificates`（证书采集记录） | `fetched_at` | 180 天 | `RETENTION_CERTIFICATES_DAYS` |
+| `events`（事件记录） | `created_at` | 90 天 | `RETENTION_EVENTS_DAYS` |
+| `notification_logs`（推送日志） | `created_at` | 30 天 | `RETENTION_NOTIFICATION_LOGS_DAYS` |
+
+- 天数设为 **0 或负数** 表示**不清理**该表（永久保留）。
+- 清理间隔：`RETENTION_CLEANUP_INTERVAL_MS`，默认 6 小时（21600000 毫秒）。
+- 手动触发一次清理：把间隔调小后重启，或直接执行下面的 SQL：
+
+```bash
+node -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('data/cert-monitor.db');db.exec(\"DELETE FROM certificates WHERE fetched_at < datetime('now','-180 days')\");db.close()"
+```
+
+---
+
+## 7. 健康探针
+
+```bash
+curl http://127.0.0.1:3000/api/health
+```
+
+返回示例：
+
+```json
+{ "ok": true, "database": "ok", "time": "2026-12-25T07:19:29.314Z", "version": "0.1.0" }
+```
+
+- `ok: true` 表示服务存活**且数据库可用**，可直接用作存活/就绪探针。
+- 数据库异常时返回 **HTTP 503** 且 `ok: false`、`database: "error"`，带上 `detail` 说明原因。
+- PowerShell：`Invoke-RestMethod http://127.0.0.1:3000/api/health`
+- 监控告警示例：`if ((Invoke-WebRequest http://127.0.0.1:3000/api/health -UseBasicParsing).StatusCode -ne 200) { alert }`
+
+---
+
+## 8. 故障排查清单
+
+| 现象 | 排查步骤 |
+| --- | --- |
+| **端口被占用**（启动报 `EADDRINUSE`） | `Get-NetTCPConnection -LocalPort 3000 -State Listen` 查出占用进程；改 `PORT` 环境变量，或结束旧进程。守护脚本会反复重启失败的进程，先 `-Stop` 再处理。 |
+| **前端 404**（`/` 打不开，接口正常） | 99% 是没构建前端：确认 `web/dist/index.html` 存在；不存在则执行 `npm run build` 后重启。静态路由只在启动时注册一次，后构建前端需要重启服务。 |
+| **数据库打不开 / 无写权限** | 检查 `DATA_DIR`、`DB_PATH` 指向的目录是否存在且当前账户可写；Windows 上确认数据目录未被杀毒软件锁定。首次运行会自动建库。 |
+| **证书检测全部失败（unreachable）** | 检查目标端口是否可达（`Test-NetConnection example.com -Port 443`）；容器/虚拟机内 `ALLOW_PRIVATE_TARGETS` 是否需要调整；代理环境下 TLS 握手会被拦截；查看 `data/logs/server-error-*.log` 里的具体错误。 |
+| **检测到证书但状态异常** | 确认域名与证书匹配（`hostname_matches`）、证书链是否受信；自签名证书会被判为不可信，属于预期行为。 |
+| **通知没发出去** | 在「通知渠道」里用「测试发送」按钮验证；查看 `notification_logs` 表里的 `status`/`error` 字段；Webhook 地址需要外网可达。 |
+| **磁盘占用持续增长** | 确认保留策略生效（`RETENTION_*` 未被设成 0）；确认日志在按天切分（用守护脚本启动）；必要时手动执行备份脚本并清理 `data/logs/`。 |
+| **服务进程莫名退出** | 看 `data/logs/server-YYYY-MM-DD.log` 末尾；守护脚本会自动重启（首次间隔 10 秒，之后递增）。频繁重启说明有崩溃，请看 `server-error-*.log`。 |
+| **备份不完整 / 恢复后数据缺失** | 备份必须用 `VACUUM INTO`（脚本已封装），不要手工复制 `.db`；恢复前必须停服，并删除残留的 `-wal`/`-shm` 文件。 |
+| **守护脚本报「未找到前端构建产物」** | 先在项目根目录执行 `npm run build`，再启动。 |
