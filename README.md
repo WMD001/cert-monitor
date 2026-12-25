@@ -139,7 +139,37 @@ npm test
 
 ## 一键安装
 
-全新机器上只需要 Node.js（**>= 22.13.0**）与 Git，一条命令拉源码、装依赖、构建并跑起来：
+全新机器上只需要 Node.js（**>= 22.13.0**）与 Git，一条命令拉源码、装依赖、构建并跑起来。
+
+> **本仓库是私有仓库。** `raw.githubusercontent.com` 拉私有文件需要鉴权，所以下面的
+> `curl | bash` / `irm | iex` 一行命令**在当前仓库状态下不可用**，请用「方式 A」。
+> 如果把仓库改成公开（`gh repo edit WMD001/cert-monitor --visibility public`），
+> 一行命令即可恢复。
+
+### 方式 A：先 clone 再跑脚本（私有仓库适用，Windows / Linux 通用）
+
+```bash
+# Linux / macOS
+gh repo clone WMD001/cert-monitor ~/cert-monitor
+cd ~/cert-monitor && ./install.sh
+```
+
+```powershell
+# Windows
+gh repo clone WMD001/cert-monitor $env:USERPROFILE\cert-monitor
+cd $env:USERPROFILE\cert-monitor
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+没有 `gh` 命令时，用普通 git 也行（私有仓库需要先配置好 GitHub 凭据）：
+
+```bash
+git clone https://github.com/WMD001/cert-monitor.git ~/cert-monitor
+```
+
+脚本检测到当前目录已经是源码时，会跳过拉取这一步，直接装依赖、构建、启动。
+
+### 方式 B：一行命令（需要仓库为公开）
 
 ```bash
 # Linux / macOS

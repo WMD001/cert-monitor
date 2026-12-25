@@ -2,11 +2,12 @@
 # 证书监控 —— 一键安装并运行
 #
 # 用法：
-#   # 全新机器（Linux / macOS），从 GitHub 拉取并跑起来
-#   curl -fsSL https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
+#   # 已经 clone 下来了，直接在仓库目录里跑（私有仓库推荐）
+#   gh repo clone WMD001/cert-monitor ~/cert-monitor
+#   cd ~/cert-monitor && ./install.sh
 #
-#   # 已经 clone 下来了，直接在仓库目录里跑
-#   ./install.sh
+#   # 全新机器，且仓库为公开时，一行命令拉取并跑起来
+#   curl -fsSL https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
 #
 #   # 指定安装目录
 #   INSTALL_DIR=/opt/cert-monitor ./install.sh
