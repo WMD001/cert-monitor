@@ -82,8 +82,9 @@ export SYSTEMD_ENV_DIR="$ENV_DIR"
 
 # ---------------------------------------------------------------- 准备被测脚本的依赖
 
-cp "$REPO_ROOT/server/dist/index.js" "$APP_DIR/server/dist/" 2>/dev/null || true
-cp "$REPO_ROOT/web/dist/index.html" "$APP_DIR/web/dist/" 2>/dev/null || true
+# 用占位产物，不依赖仓库是否已经构建过（dist/ 是 gitignore 的，fresh clone 里没有）
+printf '// test placeholder\n' > "$APP_DIR/server/dist/index.js"
+printf '<!doctype html><html></html>\n' > "$APP_DIR/web/dist/index.html"
 cp "$REPO_ROOT/deploy/"* "$APP_DIR/deploy/"
 cp "$REPO_ROOT/scripts/backup.mjs" "$APP_DIR/scripts/"
 
