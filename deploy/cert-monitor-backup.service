@@ -1,0 +1,24 @@
+[Unit]
+Description=证书监控数据库备份（VACUUM INTO 一致性快照）
+Documentation=file:///opt/cert-monitor/DEPLOY.md
+# 等主服务起来再备份，避免刚开机时数据库还没初始化
+After=cert-monitor.service
+
+[Service]
+Type=oneshot
+User=certmon
+Group=certmon
+WorkingDirectory=/opt/cert-monitor
+EnvironmentFile=/etc/cert-monitor/cert-monitor.env
+
+ExecStart=/usr/bin/node /opt/cert-monitor/scripts/backup.mjs --keep 14
+
+# 备份只读线上库，唯一的写入目标是 data/backups
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/opt/cert-monitor/data

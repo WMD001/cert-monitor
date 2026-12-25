@@ -7,28 +7,38 @@
 #
 # 用法：
 #   sudo ./deploy/install-systemd.sh                 # 安装并启动
-#   sudo ./deploy/install-systemd.sh --with-cron    # 顺带装每日备份定时任务
+#   sudo ./deploy/install-systemd.sh --with-timer    # 顺带装每日备份定时任务（systemd timer）
+#   sudo ./deploy/install-systemd.sh --with-cron     # 顺带装每日备份定时任务（老式 crontab）
 #   sudo ./deploy/install-systemd.sh --uninstall    # 卸载（保留数据）
 #
 # 可用环境变量覆盖：
-#   APP_DIR=/opt/cert-monitor     应用目录
+#   APP_DIR=/opt/cert-monitor     应用目录（必须在 /opt 或 /srv 下）
 #   SERVICE_USER=certmon          服务账户名
 #   SERVICE_HOME=/opt/cert-monitor 服务账户的家目录
+#   SYSTEMD_UNIT_DIR=/etc/systemd/system   unit 文件目录
+#   SYSTEMD_ENV_DIR=/etc/cert-monitor      环境变量文件目录
+#   BACKUP_KEEP=14                 备份保留份数
 
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/cert-monitor}"
 SERVICE_USER="${SERVICE_USER:-certmon}"
 SERVICE_HOME="${SERVICE_HOME:-$APP_DIR}"
-ENV_DIR=/etc/cert-monitor
-ENV_FILE="$ENV_DIR/cert-monitor.env"
-UNIT_FILE=/etc/systemd/system/cert-monitor.service
+SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+SYSTEMD_ENV_DIR="${SYSTEMD_ENV_DIR:-/etc/cert-monitor}"
+ENV_FILE="$SYSTEMD_ENV_DIR/cert-monitor.env"
+UNIT_FILE="$SYSTEMD_UNIT_DIR/cert-monitor.service"
+BACKUP_UNIT_FILE="$SYSTEMD_UNIT_DIR/cert-monitor-backup.service"
+BACKUP_TIMER_FILE="$SYSTEMD_UNIT_DIR/cert-monitor-backup.timer"
+BACKUP_KEEP="${BACKUP_KEEP:-14}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+WITH_TIMER=0
 WITH_CRON=0
 UNINSTALL=0
 for arg in "$@"; do
   case "$arg" in
+    --with-timer) WITH_TIMER=1 ;;
     --with-cron) WITH_CRON=1 ;;
     --uninstall) UNINSTALL=1 ;;
     -h|--help)
@@ -49,9 +59,10 @@ fi
 if [ "$UNINSTALL" -eq 1 ]; then
   echo "==> 停止并禁用服务"
   systemctl disable --now cert-monitor.service 2>/dev/null || true
+  systemctl disable --now cert-monitor-backup.timer 2>/dev/null || true
   echo "==> 删除 unit 与 env 文件（数据目录保留）"
-  rm -f "$UNIT_FILE" "$ENV_FILE"
-  rmdir "$ENV_DIR" 2>/dev/null || true
+  rm -f "$UNIT_FILE" "$BACKUP_UNIT_FILE" "$BACKUP_TIMER_FILE" "$ENV_FILE"
+  rmdir "$SYSTEMD_ENV_DIR" 2>/dev/null || true
   if crontab -l 2>/dev/null | grep -q 'cert-monitor/scripts/backup.mjs'; then
     crontab -l 2>/dev/null | grep -v 'cert-monitor/scripts/backup.mjs' | crontab -
     echo "==> 已移除备份定时任务"
@@ -93,13 +104,19 @@ if [ ! -d "$APP_DIR" ]; then
   exit 1
 fi
 
-# unit 里有 ProtectHome=true，家目录下的路径服务读不到
-case "$APP_DIR" in
-  /home/*|/root/*)
-    echo "应用目录不能放在家目录下（$APP_DIR）：unit 的 ProtectHome=true 会挡住它。" >&2
-    echo "请换到 /opt 或 /srv 下再执行。" >&2
-    exit 1 ;;
-esac
+# unit 里有 ProtectHome=true，家目录下的路径服务读不到，
+# 所以默认只允许 /opt 与 /srv 下的目录；容器等场景可用环境变量覆盖这个列表
+ALLOWED_APP_DIR_PREFIXES="${ALLOWED_APP_DIR_PREFIXES:-/opt /srv}"
+DIR_OK=0
+for prefix in $ALLOWED_APP_DIR_PREFIXES; do
+  case "$APP_DIR" in "$prefix"/*) DIR_OK=1; break ;; esac
+done
+if [ "$DIR_OK" -ne 1 ]; then
+  echo "应用目录必须位于 $ALLOWED_APP_DIR_PREFIXES 之下（当前：$APP_DIR）。" >&2
+  echo "家目录（/home/*、/root/*）默认不行：unit 的 ProtectHome=true 会挡住它。" >&2
+  echo "如需自定义目录，可用 ALLOWED_APP_DIR_PREFIXES 环境变量覆盖这个列表。" >&2
+  exit 1
+fi
 
 for artifact in "server/dist/index.js" "web/dist/index.html"; do
   if [ ! -f "$APP_DIR/$artifact" ]; then
@@ -126,7 +143,7 @@ chmod 750 "$APP_DIR/data"
 
 # ---------------------------------------------------------------- env 文件
 echo "==> 准备环境变量文件"
-mkdir -p "$ENV_DIR"
+mkdir -p "$SYSTEMD_ENV_DIR"
 if [ -f "$ENV_FILE" ]; then
   echo "    已存在，保持不变：$ENV_FILE"
 else
@@ -139,10 +156,27 @@ fi
 
 # ---------------------------------------------------------------- unit
 echo "==> 安装 systemd unit"
-sed -e "s#/opt/cert-monitor#$APP_DIR#g" \
-    -e "s#^ExecStart=/usr/bin/node#ExecStart=$NODE_BIN#" \
-    "$SCRIPT_DIR/cert-monitor.service" > "$UNIT_FILE"
-chmod 644 "$UNIT_FILE"
+mkdir -p "$SYSTEMD_UNIT_DIR"
+
+# 统一改写：应用目录、node 路径、服务账户、env 文件路径
+render_unit() {
+  local src="$1" dst="$2"
+  # node 路径带空格时必须加引号，否则 systemd 解析 ExecStart 会断
+  local exec_node="$NODE_BIN"
+  case "$exec_node" in
+    *" "*) exec_node="\"$exec_node\"" ;;
+  esac
+  sed -e "s#/opt/cert-monitor#$APP_DIR#g" \
+      -e "s#^ExecStart=/usr/bin/node#ExecStart=$exec_node#" \
+      -e "s#^EnvironmentFile=.*#EnvironmentFile=$ENV_FILE#" \
+      -e "s#^User=certmon#User=$SERVICE_USER#" \
+      -e "s#^Group=certmon#Group=$SERVICE_USER#" \
+      -e "s#--keep 14#--keep $BACKUP_KEEP#" \
+      "$src" > "$dst"
+  chmod 644 "$dst"
+}
+
+render_unit "$SCRIPT_DIR/cert-monitor.service" "$UNIT_FILE"
 systemctl daemon-reload
 
 # ---------------------------------------------------------------- 启动
@@ -160,9 +194,20 @@ else
 fi
 
 # ---------------------------------------------------------------- 备份定时任务
+if [ "$WITH_TIMER" -eq 1 ]; then
+  echo "==> 安装每日备份定时任务（systemd timer，凌晨 3 点）"
+  render_unit "$SCRIPT_DIR/cert-monitor-backup.service" "$BACKUP_UNIT_FILE"
+  cp "$SCRIPT_DIR/cert-monitor-backup.timer" "$BACKUP_TIMER_FILE"
+  chmod 644 "$BACKUP_TIMER_FILE"
+  systemctl daemon-reload
+  systemctl enable --now cert-monitor-backup.timer
+  systemctl start cert-monitor-backup.service || echo "    首次备份未成功，请手动查看：journalctl -u cert-monitor-backup.service"
+  echo "    已启用 cert-monitor-backup.timer"
+fi
+
 if [ "$WITH_CRON" -eq 1 ]; then
-  echo "==> 安装每日备份定时任务（凌晨 3 点）"
-  CRON_LINE="0 3 * * * $SERVICE_USER /usr/bin/node $APP_DIR/scripts/backup.mjs --keep 14"
+  echo "==> 安装每日备份定时任务（crontab，凌晨 3 点）"
+  CRON_LINE="0 3 * * * $SERVICE_USER $NODE_BIN $APP_DIR/scripts/backup.mjs --keep $BACKUP_KEEP"
   if crontab -l 2>/dev/null | grep -q 'cert-monitor/scripts/backup.mjs'; then
     echo "    已存在，跳过"
   else
@@ -177,4 +222,5 @@ echo "  systemctl status cert-monitor.service      查看状态"
 echo "  systemctl restart cert-monitor.service     重启"
 echo "  journalctl -u cert-monitor.service -f      看实时日志"
 echo "  journalctl -u cert-monitor.service -p err  只看错误"
+echo "  systemctl list-timers cert-monitor-backup.timer  看备份定时任务"
 echo "  改配置：vi $ENV_FILE && systemctl restart cert-monitor.service"

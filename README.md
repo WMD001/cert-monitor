@@ -139,70 +139,102 @@ npm test
 
 ## 一键安装
 
-全新机器上只需要 Node.js（**>= 22.13.0**）与 Git，一条命令拉源码、装依赖、构建并跑起来。
+### Linux / macOS
 
-> **本仓库是私有仓库。** `raw.githubusercontent.com` 拉私有文件需要鉴权，所以下面的
-> `curl | bash` / `irm | iex` 一行命令**在当前仓库状态下不可用**，请用「方式 A」。
-> 如果把仓库改成公开（`gh repo edit WMD001/cert-monitor --visibility public`），
-> 一行命令即可恢复。
-
-### 方式 A：先 clone 再跑脚本（私有仓库适用，Windows / Linux 通用）
+在**全新的 Linux 服务器**上（Debian / Ubuntu / RHEL / CentOS / Fedora / openSUSE / Arch / Alpine），
+一条命令搞定：装依赖 → 拉源码 → 构建 → 注册 systemd 服务 → 自检。
 
 ```bash
-# Linux / macOS
-gh repo clone WMD001/cert-monitor ~/cert-monitor
-cd ~/cert-monitor && ./install.sh
+sudo bash install.sh
+```
+
+脚本会自己处理这些事，**不需要你手工准备任何东西**：
+
+| 步骤 | 说明 |
+|---|---|
+| 装系统依赖 | 缺 `git` / `curl` 会用发行版的包管理器自动装（apt / dnf / yum / zypper / apk / pacman） |
+| 装 Node.js | 缺 Node 或版本低于 **22.13.0** 时自动装：root 用系统包或 NodeSource，普通用户用 nvm |
+| 拉源码 | 私有仓库走 `--token` / `GITHUB_TOKEN`；已有源码目录则跳过，在原地更新 |
+| 装依赖 | 有 lockfile 用 `npm ci`，失败回退 `npm install` |
+| 构建 | **必须先构建**：后端启动时若找不到 `web/dist` 就不注册静态路由，访问 `/` 会 404 |
+| 注册服务 | root + systemd → 装成 `cert-monitor.service`（专用账户 `certmon`、日志进 journald、崩溃自动重启） |
+| 装备份定时 | 顺带启用 `cert-monitor-backup.timer`，每天凌晨 3 点做一次一致性备份 |
+| 健康自检 | 装完自动请求 `/api/health`，打印服务实际状态 |
+
+常用参数：
+
+```bash
+sudo bash install.sh --port 3100              # 换端口
+sudo bash install.sh --host 0.0.0.0            # 允许内网访问
+sudo bash install.sh --dir /srv/cert-monitor   # 换安装目录（systemd 模式需在 /opt 或 /srv 下）
+sudo bash install.sh --no-systemd              # 不用 systemd，用自带守护脚本（普通用户也能跑）
+sudo bash install.sh --no-start                # 只装不启动
+sudo bash install.sh --uninstall               # 卸载（保留数据）
+sudo bash install.sh --help                    # 完整帮助
+```
+
+装完之后的日常操作：
+
+```bash
+systemctl status cert-monitor.service      # 看状态
+systemctl restart cert-monitor.service     # 重启
+journalctl -u cert-monitor.service -f      # 实时日志
+vi /etc/cert-monitor/cert-monitor.env      # 改配置（改完记得 restart）
+```
+
+安装脚本本身有自测（不需要 systemd、不需要 root、不需要联网）：
+
+```bash
+bash tests/linux-install-test.sh
+```
+
+### Windows
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Port 3100
+```
+
+详见 [DEPLOY.md](DEPLOY.md)。
+
+### 私有仓库怎么装
+
+本仓库默认是**私有仓库**，`raw.githubusercontent.com` 拉私有文件需要鉴权，
+所以「一行命令」必须带上 token（token 权限只要 `repo` 即可）：
+
+```bash
+# Linux / macOS：脚本自己负责 clone
+curl -fsSL -H "Authorization: token $GITHUB_TOKEN" \
+  https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
 ```
 
 ```powershell
 # Windows
+irm -Headers @{ Authorization = "token $env:GITHUB_TOKEN" } `
+  https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.ps1 | iex
+```
+
+没有 token、或不想用命令行 token 时，**先 clone 再跑脚本**最省事
+（脚本检测到当前目录已经是源码时会跳过拉取这一步）：
+
+```bash
+gh repo clone WMD001/cert-monitor ~/cert-monitor
+cd ~/cert-monitor && sudo bash install.sh
+```
+
+```powershell
 gh repo clone WMD001/cert-monitor $env:USERPROFILE\cert-monitor
 cd $env:USERPROFILE\cert-monitor
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-没有 `gh` 命令时，用普通 git 也行（私有仓库需要先配置好 GitHub 凭据）：
+没有 `gh` 命令时用普通 git 也行（私有仓库需要先配好 GitHub 凭据）：
 
 ```bash
 git clone https://github.com/WMD001/cert-monitor.git ~/cert-monitor
 ```
 
-脚本检测到当前目录已经是源码时，会跳过拉取这一步，直接装依赖、构建、启动。
-
-### 方式 B：一行命令（需要仓库为公开）
-
-```bash
-# Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
-```
-
-```powershell
-# Windows
-irm https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.ps1 | iex
-```
-
-脚本行为：
-
-| 步骤 | 说明 |
-|---|---|
-| 环境检查 | Node 版本必须 >= 22.13.0（`node:sqlite` 从该版本起无需 `--experimental-sqlite` 标志） |
-| 拉源码 | 默认装到 `~/cert-monitor`；已 clone 过则 `git pull` |
-| 装依赖 | 有 lockfile 用 `npm ci`，失败回退 `npm install` |
-| 构建 | **必须先构建**：后端启动时若找不到 `web/dist` 就不注册静态路由，访问 `/` 会 404 |
-| 启动 | Linux 上有 systemd 且是 root 就装成 systemd 服务；否则用自带守护脚本后台启动 |
-
-常用参数：
-
-```bash
-INSTALL_DIR=/opt/cert-monitor PORT=3100 ./install.sh   # 自定义目录与端口
-./install.sh --no-start                                 # 只装不跑
-./install.sh --systemd                                  # 强制走 systemd
-```
-
-```powershell
-.\install.ps1 -InstallDir D:\apps\cert-monitor -Port 3100
-.\install.ps1 -NoStart                                   # 只装不跑
-```
+> 如果把仓库改成公开（`gh repo edit WMD001/cert-monitor --visibility public`），
+> 上面带 token 的一行命令就能简化成不带 token 的版本。
 
 ## 环境变量
 

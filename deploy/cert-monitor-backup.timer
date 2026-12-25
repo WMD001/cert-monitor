@@ -1,0 +1,13 @@
+[Unit]
+Description=每天凌晨 3 点备份证书监控数据库
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+# 关机时错过的任务，开机后补跑一次
+Persistent=true
+# 错开几分钟，避免整点扎堆
+RandomizedDelaySec=300
+Unit=cert-monitor-backup.service
+
+[Install]
+WantedBy=timers.target

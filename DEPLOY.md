@@ -109,7 +109,36 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-task.ps1 -Uninstall
 Linux 上不要用 `run-server.sh` 那套自带守护的脚本——**systemd 本身就提供进程守护与日志轮转**，
 用它更干净：崩溃自动重启由 `Restart=always` 负责，日志直接进 journald（不用自己切文件）。
 
-#### 第 1 步：把项目放到机器上
+#### 一条命令搞定（推荐）
+
+```bash
+sudo bash install.sh
+```
+
+这一条命令包含下面「第 1～3 步」的全部内容：自动补齐 git / curl / Node.js、拉源码、
+`npm ci`、构建、建服务账户、装 unit 与 env 文件、授权数据目录、启用并启动服务、
+启用每日备份定时任务，最后自动做一次 `/api/health` 自检。
+
+私有仓库要先 clone（见 README「私有仓库怎么装」）：
+
+```bash
+gh repo clone WMD001/cert-monitor ~/cert-monitor
+cd ~/cert-monitor && sudo bash install.sh
+```
+
+常用参数：
+
+```bash
+sudo bash install.sh --port 3100        # 换端口
+sudo bash install.sh --host 0.0.0.0      # 允许内网访问
+sudo bash install.sh --dir /srv/cert-monitor   # 换安装目录
+sudo bash install.sh --no-systemd        # 不用 systemd，用自带守护脚本
+sudo bash install.sh --uninstall         # 卸载（保留数据）
+```
+
+#### 手工分步（需要自己控制每一步时）
+
+##### 第 1 步：把项目放到机器上
 
 ```bash
 sudo mkdir -p /opt/cert-monitor
@@ -119,28 +148,33 @@ sudo npm install
 sudo npm run build          # 必须先构建：缺 web/dist 时访问 / 会 404
 ```
 
-#### 第 2 步：装成 systemd 服务
+> 应用目录必须在 `/opt` 或 `/srv` 下面。unit 里开了 `ProtectHome=true`，
+> 家目录（`/home/*`、`/root/*`）下的路径服务读不到。
+> 确实要放别处时，可以用 `ALLOWED_APP_DIR_PREFIXES` 环境变量放宽这个限制。
+
+##### 第 2 步：装成 systemd 服务
 
 ```bash
 cd /opt/cert-monitor
 sudo ./deploy/install-systemd.sh                 # 建账户、放 unit、授权数据目录、启用并启动
-sudo ./deploy/install-systemd.sh --with-cron     # 顺带装每日凌晨 3 点的备份定时任务
+sudo ./deploy/install-systemd.sh --with-timer    # 顺带装每日凌晨 3 点的备份定时任务（systemd timer）
+sudo ./deploy/install-systemd.sh --with-cron     # 顺带装每日备份定时任务（老式 crontab）
 ```
 
 脚本做的事：
 
 | 步骤 | 说明 |
 | --- | --- |
-| 前置检查 | Node 版本 >= 22.13.0、`server/dist/index.js` 与 `web/dist/index.html` 存在 |
+| 前置检查 | Node 版本 >= 22.13.0、`server/dist/index.js` 与 `web/dist/index.html` 存在、应用目录在允许的前缀下 |
 | 服务账户 | 建系统账户 `certmon`（nologin 登录） |
 | 数据目录 | 建 `/opt/cert-monitor/data` 并授权给该账户 |
 | 环境变量 | 生成 `/etc/cert-monitor/cert-monitor.env`（已存在则不覆盖），权限 640 |
 | unit 文件 | 装到 `/etc/systemd/system/cert-monitor.service`，路径按实际目录改写 |
-| 备份定时 | `--with-cron` 时加一条 `0 3 * * *` 的备份任务 |
+| 备份定时 | `--with-timer` 时启用 `cert-monitor-backup.timer`；`--with-cron` 时加一条 `0 3 * * *` 的 crontab |
 
 卸载：`sudo ./deploy/install-systemd.sh --uninstall`（停服务、删 unit 与 env，**保留数据目录**）。
 
-#### 第 3 步：改配置
+##### 第 3 步：改配置
 
 ```bash
 sudo vi /etc/cert-monitor/cert-monitor.env
@@ -155,6 +189,8 @@ systemctl restart cert-monitor.service        # 重启
 journalctl -u cert-monitor.service -f         # 实时日志
 journalctl -u cert-monitor.service -p err     # 只看错误
 journalctl -u cert-monitor.service --since today
+systemctl list-timers cert-monitor-backup.timer   # 备份定时任务状态
+systemctl start cert-monitor-backup.service       # 立刻手动备份一次
 ```
 
 #### 几个 Linux 特有的注意点
@@ -169,8 +205,8 @@ journalctl -u cert-monitor.service --since today
   Debian/Ubuntu 用 `sudo ufw allow 3000/tcp`）。
 - **SELinux**（RHEL/CentOS/Fedora）：若日志里出现权限拒绝，
   `sudo semanage fcontext -a -t var_lib_t '/opt/cert-monitor/data(/.*)?' && sudo restorecon -Rv /opt/cert-monitor/data`。
-- **备份**：`--with-cron` 装的定时任务等价于
-  `0 3 * * * certmon /usr/bin/node /opt/cert-monitor/scripts/backup.mjs --keep 14`，
+- **备份**：`--with-timer` 装的定时任务等价于每天凌晨 3 点执行
+  `/usr/bin/node /opt/cert-monitor/scripts/backup.mjs --keep 14`，
   备份落在 `data/backups/`，只保留最近 14 份。恢复步骤见第 4 节。
 
 ---
@@ -392,3 +428,27 @@ curl http://127.0.0.1:3000/api/health
 | **服务进程莫名退出** | 看 `data/logs/server-YYYY-MM-DD.log` 末尾；守护脚本会自动重启（首次间隔 10 秒，之后递增）。频繁重启说明有崩溃，请看 `server-error-*.log`。 |
 | **备份不完整 / 恢复后数据缺失** | 备份必须用 `VACUUM INTO`（脚本已封装），不要手工复制 `.db`；恢复前必须停服，并删除残留的 `-wal`/`-shm` 文件。 |
 | **守护脚本报「未找到前端构建产物」** | 先在项目根目录执行 `npm run build`，再启动。 |
+
+---
+
+## 9. 安装脚本自测
+
+`tests/linux-install-test.sh` 可以在**没有 systemd、不需要 root、不需要联网**的机器上
+验证 Linux 安装脚本的逻辑——它把 `systemctl` / `id` / `useradd` / `journalctl` / `chown`
+换成桩，然后检查：
+
+- 所有 shell 脚本的语法
+- `install-systemd.sh --with-timer` 渲染出来的 unit 内容（应用目录、env 文件路径、
+  可写目录、服务账户、`ExecStart` 路径）与 `systemctl` 调用顺序
+- `install.sh` 的参数校验分支（未知参数、非法端口、systemd 目录不在允许前缀下等）
+
+```bash
+bash tests/linux-install-test.sh
+
+# 想连私有仓库克隆一起测（会真的走一次 git clone）：
+GITHUB_TOKEN=<token> bash tests/linux-install-test.sh
+
+# 想保留沙箱现场排查：
+KEEP_SANDBOX=1 bash tests/linux-install-test.sh
+```
+
