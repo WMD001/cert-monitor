@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   证书监控 —— 一键安装并运行（Windows）。
 
@@ -57,6 +57,23 @@ $ErrorActionPreference = 'Stop'
 function Write-Step($message) { Write-Host "==> $message" -ForegroundColor Cyan }
 function Fail($message) { Write-Host "错误：$message" -ForegroundColor Red; exit 1 }
 
+# 原生命令（git / npm）会把进度写到 stderr，
+# 在 ErrorActionPreference=Stop 下会被当成致命错误，这里单独跑并看退出码
+function Invoke-Native {
+  param([string]$Label, [scriptblock]$Command)
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $code = 0
+  try {
+    & $Command
+    $code = $LASTEXITCODE
+  }
+  finally {
+    $ErrorActionPreference = $prev
+  }
+  if ($code -ne 0) { Fail "$Label 失败（退出码 $code）" }
+}
+
 if (-not $InstallDir) {
   $InstallDir = Join-Path $env:USERPROFILE 'cert-monitor'
 }
@@ -86,14 +103,16 @@ $isRepo = (Test-Path 'package.json') -and (Test-Path 'server') -and (Test-Path '
 if ($isRepo) {
   Write-Step '当前目录就是项目源码，跳过拉取'
   $projectDir = (Get-Location).Path
-} else {
+}
+else {
   Write-Step "拉取源码到 $InstallDir"
   if (-not $gitCmd) { Fail '需要 git 才能拉取源码，请先安装 Git for Windows' }
   if (Test-Path (Join-Path $InstallDir '.git')) {
-    git -C $InstallDir pull --ff-only
-  } else {
+    Invoke-Native 'git pull' { git -C $InstallDir pull --ff-only }
+  }
+  else {
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    git clone --depth 1 --branch $Branch $RepoUrl $InstallDir
+    Invoke-Native 'git clone' { git clone --depth 1 --branch $Branch $RepoUrl $InstallDir }
   }
   $projectDir = $InstallDir
 }
@@ -103,17 +122,15 @@ try {
   # ---------------------------------------------------------------- 安装依赖
   Write-Step '安装依赖'
   if (Test-Path 'package-lock.json') {
-    npm ci --no-audit --no-fund
-    if ($LASTEXITCODE -ne 0) { npm install --no-audit --no-fund }
-  } else {
-    npm install --no-audit --no-fund
+    Invoke-Native 'npm ci' { npm ci --no-audit --no-fund }
   }
-  if ($LASTEXITCODE -ne 0) { Fail '依赖安装失败' }
+  else {
+    Invoke-Native 'npm install' { npm install --no-audit --no-fund }
+  }
 
   # ---------------------------------------------------------------- 构建
   Write-Step '构建（前端产物必须先于后端启动，否则访问 / 会 404）'
-  npm run build
-  if ($LASTEXITCODE -ne 0) { Fail '构建失败' }
+  Invoke-Native 'npm run build' { npm run build }
 
   # ---------------------------------------------------------------- 启动
   if ($NoStart) {
@@ -133,8 +150,9 @@ try {
 
   $runScript = Join-Path $projectDir 'scripts\run-server.ps1'
   if (Test-Path $runScript) {
-    powershell -ExecutionPolicy Bypass -File $runScript -Detach
-  } else {
+    Invoke-Native '守护脚本启动' { powershell -ExecutionPolicy Bypass -File $runScript -Detach }
+  }
+  else {
     $node = $nodeCmd.Source
     Start-Process -FilePath $node `
       -ArgumentList '--no-warnings=ExperimentalWarning', 'dist/index.js' `
@@ -148,7 +166,8 @@ try {
   $health = $null
   try {
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/health" -TimeoutSec 10
-  } catch {
+  }
+  catch {
     $health = $null
   }
 
@@ -160,7 +179,8 @@ try {
   Write-Host "  停止服务：$runScript -Stop"
   if ($health) {
     Write-Host "  健康检查：$($health | ConvertTo-Json -Compress)"
-  } else {
+  }
+  else {
     Write-Host '  健康检查暂时没通过，请查看日志确认原因' -ForegroundColor Yellow
   }
 }
