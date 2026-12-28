@@ -1,0 +1,83 @@
+// Command cert-monitor 是证书到期监控服务的启动入口。
+//
+// 单进程同时提供 HTTP 接口、定时检测与前端静态托管。
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/WMD001/cert-monitor/server/internal/config"
+	"github.com/WMD001/cert-monitor/server/internal/httpapi"
+	"github.com/WMD001/cert-monitor/server/internal/logging"
+	"github.com/WMD001/cert-monitor/server/internal/scheduler"
+	"github.com/WMD001/cert-monitor/server/internal/service"
+	"github.com/WMD001/cert-monitor/server/internal/store"
+)
+
+func main() {
+	cfg := config.Get()
+	logging.SetLevel(logging.ParseLevel(cfg.LogLevel))
+
+	db, err := store.Open(cfg.DBPath)
+	if err != nil {
+		logging.Fatalf("打开数据库失败：%v", err)
+	}
+	defer db.Close()
+
+	if err := store.Migrate(db); err != nil {
+		logging.Fatalf("数据库迁移失败：%v", err)
+	}
+
+	svc := service.New(db, cfg)
+	api := httpapi.New(db, cfg, svc)
+	scheduler := scheduler.New(db, cfg, svc)
+	scheduler.Start()
+	defer scheduler.Stop()
+
+	server := &http.Server{
+		Addr:              cfg.Host + ":" + strconv.Itoa(cfg.Port),
+		Handler:           api.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	logging.Infof("证书监控服务已启动 http://%s:%d（数据库：%s）", cfg.Host, cfg.Port, cfg.DBPath)
+	logging.Infof("数据保留策略：\n%s", store.DescribeRetention(store.RetentionOptions{
+		CertificatesDays:     cfg.Retention.CertificatesDays,
+		EventsDays:           cfg.Retention.EventsDays,
+		NotificationLogsDays: cfg.Retention.NotificationLogsDays,
+		CleanupIntervalMs:    cfg.Retention.CleanupIntervalMs,
+	}))
+
+	signalCh := make(chan os.Signal, 1)
+	signal.Notify(signalCh, os.Interrupt, syscall.SIGTERM)
+
+	select {
+	case err := <-errCh:
+		logging.Fatalf("HTTP 服务启动失败：%v", err)
+	case sig := <-signalCh:
+		logging.Infof("收到 %s，正在关闭...", sig)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		logging.Errorf("关闭 HTTP 服务时出错：%v", err)
+	}
+}

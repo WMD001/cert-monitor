@@ -44,7 +44,7 @@ if (-not (Test-Path -LiteralPath $runScript)) {
 
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if (-not $nodeCmd) {
-  throw '未找到 node 命令，请先安装 Node.js（要求 >= 22.13.0，node:sqlite 从该版本起无需额外 flag）'
+  throw '未找到 node 命令，请先安装 Node.js（要求 >= 22.13.0；守护脚本本身用 node 跑，服务本体是 Go 可执行文件）'
 }
 
 $nodeArgs = @($runScript, '--log-keep-days', "$LogKeepDays")

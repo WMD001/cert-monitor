@@ -3,6 +3,8 @@
 #
 # 一条命令搞定：补齐依赖 → 拉源码 → 装依赖 → 构建 → 注册 systemd 服务（或用自带守护脚本跑起来）。
 #
+# 依赖 Node.js（构建前端）与 Go（构建后端）两套工具链，脚本会在缺失时自动安装。
+#
 # 用法：
 #   # 一键安装（推荐，root + systemd 会自动装成系统服务）
 #   sudo bash install.sh
@@ -56,6 +58,10 @@ MIN_NODE_MINOR=13
 # 自动安装 Node 时用的主版本号
 NODE_INSTALL_MAJOR="${NODE_INSTALL_MAJOR:-22}"
 NVM_VERSION="${NVM_VERSION:-v0.40.8}"
+
+# Go 最低版本：与 server/go.mod 的 go 指令一致
+MIN_GO_MAJOR=1
+MIN_GO_MINOR=23
 
 INSTALL_DIR=""
 AUTO_DEPS=1
@@ -215,6 +221,64 @@ node_version_ok() {
   return 1
 }
 
+go_version_ok() {
+  command -v go >/dev/null 2>&1 || return 1
+  local raw major minor
+  raw="$(go env GOVERSION 2>/dev/null || true)"
+  [ -n "$raw" ] || return 1
+  raw="${raw#go}"
+  major="${raw%%.*}"
+  minor="$(printf '%s' "$raw" | cut -d. -f2)"
+  [ -n "$major" ] && [ -n "$minor" ] || return 1
+  [ "$major" -gt "$MIN_GO_MAJOR" ] && return 0
+  [ "$major" -eq "$MIN_GO_MAJOR" ] && [ "$minor" -ge "$MIN_GO_MINOR" ] && return 0
+  return 1
+}
+
+# 安装 Go 工具链：从 go.dev 拉官方 tarball。
+# root 装到 /usr/local/go，普通用户装到 ~/.local/go。
+install_go() {
+  step "安装 Go 工具链"
+
+  local os arch
+  case "$(uname -s)" in
+    Linux) os=linux ;;
+    Darwin) os=darwin ;;
+    *) die "当前系统（$(uname -s)）无法自动安装 Go，请手动安装 >= ${MIN_GO_MAJOR}.${MIN_GO_MINOR}" ;;
+  esac
+  case "$(uname -m)" in
+    x86_64|amd64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) die "当前架构（$(uname -m)）无法自动安装 Go，请手动安装 >= ${MIN_GO_MAJOR}.${MIN_GO_MINOR}" ;;
+  esac
+
+  local version tarball tmp target
+  version="$(curl -fsSL 'https://go.dev/VERSION?m=text' 2>/dev/null | head -n1 || true)"
+  [ -n "$version" ] || die "获取 Go 最新版本失败，请手动安装 Go >= ${MIN_GO_MAJOR}.${MIN_GO_MINOR}"
+
+  tarball="${version}.${os}-${arch}.tar.gz"
+  tmp="$(mktemp -d)"
+  step "下载 $tarball"
+  curl -fsSL "https://go.dev/dl/${tarball}" -o "$tmp/go.tgz" || die "Go 下载失败，请检查网络"
+
+  if [ "$IS_ROOT" -eq 1 ]; then
+    target="/usr/local/go"
+    rm -rf "$target"
+    tar -C /usr/local -xzf "$tmp/go.tgz" || die "解压 Go 失败"
+    export PATH="/usr/local/go/bin:$PATH"
+  else
+    target="$HOME/.local/go"
+    mkdir -p "$HOME/.local"
+    rm -rf "$target"
+    tar -C "$HOME/.local" -xzf "$tmp/go.tgz" || die "解压 Go 失败"
+    export PATH="$HOME/.local/go/bin:$PATH"
+  fi
+  rm -rf "$tmp"
+
+  go_version_ok || die "Go 安装后仍不满足要求（需要 >= ${MIN_GO_MAJOR}.${MIN_GO_MINOR}）"
+  step "Go $(go env GOVERSION) 安装完成"
+}
+
 install_node_with_nvm() {
   step "安装 nvm 并用它装 Node.js ${NODE_INSTALL_MAJOR}.x"
   export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
@@ -298,6 +362,21 @@ ensure_deps() {
   fi
 
   command -v npm >/dev/null 2>&1 || die "未找到 npm"
+
+  # Go：后端已改为 Go 实现，构建需要一个 >= 1.23 的工具链
+  if go_version_ok; then
+    step "Go $(go env GOVERSION)"
+  else
+    if [ "$AUTO_DEPS" -eq 0 ]; then
+      die "未找到满足要求的 Go 工具链（需要 >= ${MIN_GO_MAJOR}.${MIN_GO_MINOR}）"
+    fi
+    if command -v go >/dev/null 2>&1; then
+      warn "当前 Go 版本过低：$(go env GOVERSION 2>/dev/null || echo 未知)"
+    else
+      warn "未找到 Go 工具链"
+    fi
+    install_go
+  fi
 }
 
 # ================================================================ 取得源码
@@ -382,7 +461,7 @@ fi
 info "构建（前端产物必须先于后端启动，否则访问 / 会 404）"
 npm run build
 
-for artifact in "server/dist/index.js" "web/dist/index.html"; do
+for artifact in "server/bin/cert-monitor" "web/dist/index.html"; do
   [ -f "$SOURCE_DIR/$artifact" ] || die "构建产物缺失：$artifact（构建过程可能出错了，请看上面的输出）"
 done
 

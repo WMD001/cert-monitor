@@ -26,7 +26,7 @@ if [ ! -f "$RUN_SCRIPT" ]; then
 fi
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "未找到 node 命令，请先安装 Node.js（要求 >= 22.13.0，node:sqlite 从该版本起无需额外 flag）" >&2
+  echo "未找到 node 命令，请先安装 Node.js（要求 >= 22.13.0；守护脚本本身用 node 跑，服务本体是 Go 可执行文件）" >&2
   exit 1
 fi
 

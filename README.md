@@ -11,7 +11,7 @@
   生效/到期时间、公钥算法与长度、签名算法、协商出的 TLS 协议版本
 - 六种状态判定：`正常` / `即将过期` / `已过期` / `证书链不受信` / `域名不匹配` / `无法连接`
 - 自行构建证书验证路径（名称匹配 + AKID/SKI + 签名校验），能正确处理
-  交叉签名链；不依赖 Node 预构建的 `issuerCertificate` 顺序（它存在循环引用）
+  交叉签名链；不依赖语言运行时预构建的 `issuerCertificate` 顺序（它存在循环引用）
 - 支持 SNI 指定与「指定解析 IP」，可监控内网证书与同 IP 多站点场景
 
 **到期预警**
@@ -98,63 +98,69 @@
 
 | 层 | 选型 | 说明 |
 |---|---|---|
-| 后端 | TypeScript + Fastify 5 | |
-| 数据库 | Node 24 内置 `node:sqlite` | 零原生依赖，单文件存储 |
-| 证书解析 | `node:tls` + `node:crypto` | `X509Certificate` 提供链与指纹校验 |
+| 后端 | Go 1.23+（标准库 `net/http`） | 单二进制，编译后零运行时依赖 |
+| 数据库 | `modernc.org/sqlite` | 纯 Go 实现的 SQLite 驱动，**不需要 CGO / gcc** |
+| 证书解析 | `crypto/tls` + `crypto/x509` | 标准库提供链与指纹校验 |
 | 前端 | React 19 + Vite 8 | TypeScript，无 UI 框架依赖 |
-| 通知 | nodemailer + 原生 fetch | |
+| 通知 | `net/smtp` + `net/http` | 标准库自实现 SMTP 认证与 Webhook 签名 |
 
-> 需要 Node.js >= 22.13（`node:sqlite` 在 22.13 之前还需要 `--experimental-sqlite` 标志，启动脚本没传）。
-> 开发环境使用 Node 24.13 验证。
+> 后端只有一个外部依赖（`modernc.org/sqlite`），其余全部用 Go 标准库。
+> 需要 **Go >= 1.23**（与 `server/go.mod` 的 `go` 指令一致），开发环境使用 Go 1.26.1 验证。
+> 运行时不需要 Node.js；Node 只在**构建前端**与**跑运维脚本**（备份 / 守护）时用到。
 
 ## 目录结构
 
 ```
 monitor/
-├── server/                     后端
-│   └── src/
-│       ├── collector/          TLS 采集 + 证书链校验
-│       │   ├── tls.ts           握手取证书、自建验证路径
-│       │   └── oid.ts           DER 解析，提取签名算法
-│       ├── domain/             领域模型
-│       │   ├── types.ts         状态、事件、渠道类型
-│       │   └── evaluator.ts     状态机与阈值评估
-│       ├── db/                  数据层（迁移 + 仓储）
-│       ├── lib/                 纯逻辑工具（批量导入解析、网络地址判定、参数校验、Prometheus 指标渲染）
-│       ├── notifier/            邮件 / Webhook 适配器与派发
+├── server/                     后端（Go）
+│   ├── cmd/cert-monitor/        程序入口
+│   └── internal/
+│       ├── collector/           TLS 采集 + 证书链校验
+│       │   ├── tls.go           握手取证书、自建验证路径
+│       │   └── oid.go           DER 解析，提取签名算法
+│       ├── config/              环境变量配置
+│       ├── domain/              领域模型
+│       │   ├── types.go         状态、事件、渠道类型
+│       │   └── evaluator.go     状态机与阈值评估
+│       ├── httpapi/             REST API（路由、schema、参数校验）
+│       ├── lib/                 纯逻辑工具（批量导入解析、网络地址判定、参数校验、时间格式化）
+│       ├── notifier/            邮件 / Webhook / 企业微信适配器与派发
 │       ├── scheduler/           错峰调度与并发池
-│       ├── services/            检测编排（采集→评估→事件→通知）
-│       ├── routes/              REST API
-│       └── app.ts / index.ts    应用装配与启动
-└── web/                        前端
-    └── src/
-        ├── pages/               总览 / 监控目标 / 详情 / 事件 / 设置
-        └── components/          布局、徽标、弹窗、批量导入
-scripts/                       运维脚本：备份、守护启动、开机自启
-deploy/                        Linux 部署件：systemd unit 与安装脚本
-DEPLOY.md                      部署手册
+│       ├── service/             检测编排（采集→评估→事件→通知）
+│       └── store/               数据层（迁移 + 仓储 + 指标 + 保留策略）
+├── web/                        前端（React 19）
+│   └── src/
+│       ├── pages/               总览 / 监控目标 / 详情 / 事件 / 设置
+│       └── components/          布局、徽标、弹窗、批量导入
+├── scripts/                    运维脚本：构建后端、备份、守护启动、开机自启
+├── deploy/                     Linux 部署件：systemd unit 与安装脚本
+├── DEPLOY.md                   部署手册
 ```
 
 ## 快速开始
 
 ```bash
-# 安装依赖（npm workspaces，一次装齐前后端）
+# 安装依赖（npm workspaces，一次装齐前端；后端是 Go，不需要 npm 装依赖）
 npm install
 
-# 开发模式：后端 :3000 + 前端 :5173（Vite 代理 /api 到后端）
+# 开发模式：后端 :3000（go run）+ 前端 :5173（Vite 代理 /api 到后端）
 npm run dev
 
-# 构建：后端编译到 server/dist，前端产物到 web/dist
+# 构建：后端编译到 server/bin/cert-monitor，前端产物到 web/dist
 npm run build
 
 # 生产运行：单进程同时提供 API 与前端页面
 npm start
 
-# 单元测试（后端 API 与领域逻辑 + 前端渠道表单逻辑）
+# 单元测试（后端 Go 单测 + 前端渠道表单逻辑）+ 静态检查
 npm test
+npm run typecheck
 ```
 
 启动后访问 <http://127.0.0.1:3000>。
+
+> 只跑后端：`npm run dev:server`（等价于 `go -C server run ./cmd/cert-monitor`）。
+> 只构建后端：`npm run build:server`（等价于 `node scripts/build-server.mjs`）。
 
 长期运行、备份恢复、日志轮转与开机自启等运维操作见 [DEPLOY.md](DEPLOY.md)。
 
@@ -174,10 +180,11 @@ sudo bash install.sh
 | 步骤 | 说明 |
 |---|---|
 | 装系统依赖 | 缺 `git` / `curl` 会用发行版的包管理器自动装（apt / dnf / yum / zypper / apk / pacman） |
-| 装 Node.js | 缺 Node 或版本低于 **22.13.0** 时自动装：root 用系统包或 NodeSource，普通用户用 nvm |
+| 装 Node.js | 缺 Node 或版本低于 **22.13.0** 时自动装：root 用系统包或 NodeSource，普通用户用 nvm。Node 只用于构建前端与跑运维脚本 |
+| 装 Go | 缺 Go 或版本低于 **1.23** 时自动装官方 tarball：root 装 `/usr/local/go`，普通用户装 `~/.local/go` |
 | 拉源码 | 公开仓库直接 clone；私有仓库可加 `--token` / `GITHUB_TOKEN`；已有源码目录则跳过，在原地更新 |
 | 装依赖 | 有 lockfile 用 `npm ci`，失败回退 `npm install` |
-| 构建 | **必须先构建**：后端启动时若找不到 `web/dist` 就不注册静态路由，访问 `/` 会 404 |
+| 构建 | **必须先构建**：`npm run build` 依次编译后端（`server/bin/cert-monitor`）与前端（`web/dist`）。后端启动时若找不到 `web/dist` 就不注册静态路由，访问 `/` 会 404 |
 | 注册服务 | root + systemd → 装成 `cert-monitor.service`（专用账户 `certmon`、日志进 journald、崩溃自动重启） |
 | 装备份定时 | 顺带启用 `cert-monitor-backup.timer`，每天凌晨 3 点做一次一致性备份 |
 | 健康自检 | 装完自动请求 `/api/health`，打印服务实际状态 |
@@ -288,7 +295,7 @@ irm -Headers @{ Authorization = "token $env:GITHUB_TOKEN" } `
 | `BASE_URL` | 空 | 对外可访问的站点根地址，用于在通知消息里附带回链 |
 | `BASE_PATH` | `/` | 构建前端时的资源根路径，挂在子路径下时用（如 `/cert-monitor/`） |
 | `VITE_API_BASE` | `/api` | 前端调用接口的根路径，子路径部署时可覆盖 |
-| `LOG_LEVEL` | `info` | 日志级别 |
+| `LOG_LEVEL` | `info` | 日志级别（`fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent`），低于该级别的日志不输出 |
 
 ## API
 

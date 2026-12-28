@@ -15,7 +15,7 @@ WorkingDirectory=/opt/cert-monitor
 EnvironmentFile=/etc/cert-monitor/cert-monitor.env
 
 # 只跑后端：前端构建产物由同一个进程托管
-ExecStart=/usr/bin/node --no-warnings=ExperimentalWarning server/dist/index.js
+ExecStart=/opt/cert-monitor/server/bin/cert-monitor
 
 # 崩溃自动重启。退避间隔由 systemd 控制，
 # 配合上面的 StartLimitBurst 不会像裸守护脚本那样把磁盘写满

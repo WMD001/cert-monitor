@@ -83,9 +83,9 @@ if (-not (Test-Path -LiteralPath $webDist)) {
   exit 1
 }
 
-$serverDist = Join-Path $repoRoot 'server\dist\index.js'
-if (-not (Test-Path -LiteralPath $serverDist)) {
-  Write-Fail "未找到后端构建产物：$serverDist"
+$serverBin = Join-Path $repoRoot 'server\bin\cert-monitor.exe'
+if (-not (Test-Path -LiteralPath $serverBin)) {
+  Write-Fail "未找到后端构建产物：$serverBin"
   Write-Host '请先在项目根目录执行 npm run build，再重新注册自启动任务。'
   exit 1
 }

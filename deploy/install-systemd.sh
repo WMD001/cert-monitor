@@ -74,8 +74,10 @@ fi
 
 # ---------------------------------------------------------------- 前置检查
 echo "==> 检查运行环境"
+# 服务本体是编译好的 Go 可执行文件，运行时不依赖 node；
+# 但备份脚本 scripts/backup.mjs 用的是 node:sqlite，所以 node 仍然要装。
 if ! command -v node >/dev/null 2>&1; then
-  echo "未找到 node，请先安装 Node.js（要求 >= 22.13.0，node:sqlite 从该版本起无需额外 flag）" >&2
+  echo "未找到 node，请先安装 Node.js（要求 >= 22.13.0，备份脚本用的 node:sqlite 从该版本起无需额外 flag）" >&2
   exit 1
 fi
 
@@ -118,7 +120,7 @@ if [ "$DIR_OK" -ne 1 ]; then
   exit 1
 fi
 
-for artifact in "server/dist/index.js" "web/dist/index.html"; do
+for artifact in "server/bin/cert-monitor" "web/dist/index.html"; do
   if [ ! -f "$APP_DIR/$artifact" ]; then
     echo "缺少构建产物：$APP_DIR/$artifact" >&2
     echo "请先在 $APP_DIR 执行：npm install && npm run build" >&2

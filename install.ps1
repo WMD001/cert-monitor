@@ -6,7 +6,8 @@
   拉取源码、安装依赖、构建前端与后端、启动服务。
   在全新 Windows 机器上跑这一条就够了。
 
-  首次运行需要安装 Node.js（>= 22.13.0）与 Git。
+  首次运行需要安装 Node.js（>= 22.13.0）、Go（>= 1.23）与 Git。
+  缺 Go 时脚本会自动下载官方压缩包装到用户目录。
 
 .EXAMPLE
   # 全新机器，一行命令拉取并跑起来
@@ -105,6 +106,86 @@ if (-not $npmCmd) { Fail '未找到 npm' }
 
 $gitCmd = Get-Command git -ErrorAction SilentlyContinue
 
+# ---------------------------------------------------------------- Go 工具链
+# 后端已改为 Go 实现，构建需要一个 >= 1.23 的工具链。
+$MinGoMajor = 1
+$MinGoMinor = 23
+
+function Get-GoVersion {
+  $cmd = Get-Command go -ErrorAction SilentlyContinue
+  if (-not $cmd) { return $null }
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $raw = & $cmd.Source env GOVERSION 2>$null
+  } catch {
+    return $null
+  } finally {
+    $ErrorActionPreference = $prev
+  }
+  if (-not $raw) { return $null }
+  return ([string]($raw | Select-Object -First 1)).Trim()
+}
+
+function Test-GoVersion([string]$version) {
+  if (-not $version) { return $false }
+  $clean = $version -replace '^go', ''
+  $parts = $clean.Split('.')
+  if ($parts.Count -lt 2) { return $false }
+  $major = [int]$parts[0]
+  $minor = [int]$parts[1]
+  if ($major -ne $MinGoMajor) { return $major -gt $MinGoMajor }
+  return $minor -ge $MinGoMinor
+}
+
+function Install-Go {
+  Write-Host "    正在下载 Go 工具链..." -ForegroundColor Cyan
+  $arch = if ([System.Environment]::Is64BitOperatingSystem) { 'amd64' } else { '386' }
+  $targetRoot = Join-Path $env:USERPROFILE '.local'
+  $zipPath = Join-Path $env:TEMP 'go-toolchain.zip'
+
+  try {
+    $versionText = Invoke-RestMethod -Uri 'https://go.dev/VERSION?m=text' -TimeoutSec 30
+    $version = (([string]$versionText) -split "`r?`n")[0].Trim()
+  } catch {
+    Fail "获取 Go 最新版本失败：$($_.Exception.Message)"
+  }
+
+  $archive = "$version.windows-$arch.zip"
+  Write-Host "    下载 $archive" -ForegroundColor Cyan
+  try {
+    Invoke-WebRequest -Uri "https://go.dev/dl/$archive" -OutFile $zipPath -UseBasicParsing -TimeoutSec 600
+  } catch {
+    Fail "Go 下载失败：$($_.Exception.Message)"
+  }
+
+  New-Item -ItemType Directory -Force -Path $targetRoot | Out-Null
+  Expand-Archive -LiteralPath $zipPath -DestinationPath $targetRoot -Force
+  if (Test-Path -LiteralPath $zipPath) { [System.IO.File]::Delete($zipPath) }
+
+  $goBin = Join-Path $targetRoot 'go\bin'
+  if (-not (Test-Path (Join-Path $goBin 'go.exe'))) {
+    Fail 'Go 解压后未找到 go.exe，请手动安装 Go 后重试'
+  }
+  $env:PATH = "$goBin;$env:PATH"
+  Write-Host "    Go 已安装到 $goBin" -ForegroundColor Green
+}
+
+$goVersion = Get-GoVersion
+if (-not (Test-GoVersion $goVersion)) {
+  if ($goVersion) {
+    Write-Host "    当前 Go 版本过低：$goVersion，需要 >= $MinGoMajor.$MinGoMinor" -ForegroundColor Yellow
+  } else {
+    Write-Host '    未找到 Go 工具链' -ForegroundColor Yellow
+  }
+  Install-Go
+  $goVersion = Get-GoVersion
+  if (-not (Test-GoVersion $goVersion)) {
+    Fail "Go 安装后仍不满足要求（当前：$goVersion，需要 >= $MinGoMajor.$MinGoMinor）"
+  }
+}
+Write-Host "    Go $goVersion"
+
 # ---------------------------------------------------------------- 取得源码
 $isRepo = (Test-Path 'package.json') -and (Test-Path 'server') -and (Test-Path 'web')
 if ($isRepo) {
@@ -160,10 +241,13 @@ try {
     Invoke-Native '守护脚本启动' { powershell -ExecutionPolicy Bypass -File $runScript -Detach }
   }
   else {
-    $node = $nodeCmd.Source
-    Start-Process -FilePath $node `
-      -ArgumentList '--no-warnings=ExperimentalWarning', 'dist/index.js' `
-      -WorkingDirectory (Join-Path $projectDir 'server') `
+    # 没有守护脚本时直接拉起编译好的 Go 可执行文件
+    $serverBin = Join-Path $projectDir 'server\bin\cert-monitor.exe'
+    if (-not (Test-Path -LiteralPath $serverBin)) {
+      Fail "未找到后端构建产物：$serverBin"
+    }
+    Start-Process -FilePath $serverBin `
+      -WorkingDirectory $projectDir `
       -RedirectStandardOutput (Join-Path $projectDir 'data\server.log') `
       -RedirectStandardError (Join-Path $projectDir 'data\server-error.log') `
       -WindowStyle Hidden | Out-Null

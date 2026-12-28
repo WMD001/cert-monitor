@@ -1,9 +1,10 @@
 # 部署手册（证书监控服务）
 
-本项目是一个单进程部署的 HTTPS 证书监控系统：后端（Fastify + node:sqlite）同时托管前端（React 构建产物）。
+本项目是一个单进程部署的 HTTPS 证书监控系统：后端（Go 单二进制）同时托管前端（React 构建产物）。
 本文件覆盖构建顺序、启动方式、环境变量、备份恢复、日志轮转、数据保留与故障排查。
 
-> 运行环境：Node.js **>= 22.13.0**（`node:sqlite` 自该版本起无需 `--experimental-sqlite` flag）。
+> 运行环境：**Go >= 1.23**（构建后端用）、**Node.js >= 22.13.0**（构建前端与跑备份 / 守护脚本用）。
+> 产出的服务端二进制运行时**只依赖操作系统**，不需要 Node.js，也不需要 CGO / gcc。
 > 项目无 Docker 依赖，全部以本机进程方式运行。
 
 ---
@@ -16,7 +17,7 @@
 ```powershell
 # 在项目根目录
 npm install
-npm run build          # 先构建 server/dist 与 web/dist
+npm run build          # 先构建 server/bin/cert-monitor 与 web/dist
 npm start              # 再启动后端
 ```
 
@@ -24,15 +25,19 @@ npm start              # 再启动后端
 
 | 工作区 | 命令 | 产物 |
 | --- | --- | --- |
-| `server` | `tsc -p tsconfig.build.json` | `server/dist/index.js` |
+| `server` | `go build ./cmd/cert-monitor` | `server/bin/cert-monitor`（Windows 上带 `.exe`） |
 | `web` | `vite build` | `web/dist/` |
 
 校验产物是否齐全：
 
 ```powershell
-Test-Path .\server\dist\index.js   # 应为 True
-Test-Path .\web\dist\index.html    # 应为 True
+Test-Path .\server\bin\cert-monitor.exe   # 应为 True
+Test-Path .\web\dist\index.html           # 应为 True
 ```
+
+> 后端只有一个外部依赖（`modernc.org/sqlite`，纯 Go 实现），首次构建会自动下载。
+> 想完全脱离 npm 只编后端，用 `npm run build:server`（等价于 `node scripts/build-server.mjs`），
+> 或直接 `go -C server build -o bin/cert-monitor ./cmd/cert-monitor`。
 
 ---
 
@@ -44,7 +49,7 @@ Test-Path .\web\dist\index.html    # 应为 True
 npm run dev
 ```
 
-- 后端：`tsx watch src/index.ts`，默认 http://127.0.0.1:3000
+- 后端：`go run ./cmd/cert-monitor`，默认 http://127.0.0.1:3000
 - 前端：Vite 开发服务器（默认 http://127.0.0.1:5173），接口反向代理到后端
 
 ### 2.2 生产模式（单进程）
@@ -54,8 +59,12 @@ npm run build
 npm start
 ```
 
-等价于 `node server/dist/index.js`（已带 `--no-warnings=ExperimentalWarning`）。
+等价于 `node scripts/run-server.mjs`（守护脚本）拉起 `server/bin/cert-monitor`。
 后端同时提供 API 与前端静态资源，访问 http://127.0.0.1:3000 即可。
+
+> 想跳过 Node 守护脚本直接跑二进制也可以：
+> `.\server\bin\cert-monitor.exe`（Linux 上是 `./server/bin/cert-monitor`）。
+> 守护脚本负责崩溃自动重启 + 日志按天切分 + pid 文件，机器上直接跑二进制则这三样都没有。
 
 ### 2.3 守护脚本（推荐用于长期运行）
 
@@ -88,7 +97,8 @@ Linux / macOS：
 
 - 子进程退出后自动重启，**重启间隔至少 10 秒并逐次增大**（10s → 20s → 40s → 80s → 160s → 最长 5 分钟），
   避免崩溃循环把磁盘写满；进程连续稳定运行超过 5 分钟后退避重新从 10 秒开始。
-- 启动前会检查 `web/dist` 与 `server/dist/index.js`，缺失时直接报错并提示先执行 `npm run build`。
+- 守护脚本本身是 Node 写的（`scripts/run-server.mjs`），但**被守护的服务是 Go 可执行文件**，
+  启动前会检查 `web/dist` 与 `server/bin/cert-monitor`，缺失时直接报错并提示先执行 `npm run build`。
 - pid 文件：`data/server.pid`（JSON，含守护进程 pid 与服务进程 pid），停止/查看状态都基于它。
 
 ### 2.4 Windows 开机自启（可选）
@@ -102,7 +112,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-task.ps1 -Uninstall
 ```
 
 任务使用任务计划程序（`Register-ScheduledTask`）注册为「登录时」触发，执行 `scripts\run-server.ps1`。
-注册脚本会检查 node 是否可用、前端产物是否已构建，并以中文给出明确错误；重复执行不会产生重复任务。
+注册脚本会检查 node 是否可用、后端二进制与前端产物是否已构建，并以中文给出明确错误；重复执行不会产生重复任务。
 
 ### 2.5 Linux + systemd（Linux 机器上的推荐方式）
 
@@ -115,7 +125,7 @@ Linux 上不要用 `run-server.sh` 那套自带守护的脚本——**systemd �
 sudo bash install.sh
 ```
 
-这一条命令包含下面「第 1～3 步」的全部内容：自动补齐 git / curl / Node.js、拉源码、
+这一条命令包含下面「第 1～3 步」的全部内容：自动补齐 git / curl / Node.js / Go、拉源码、
 `npm ci`、构建、建服务账户、装 unit 与 env 文件、授权数据目录、启用并启动服务、
 启用每日备份定时任务，最后自动做一次 `/api/health` 自检。
 
@@ -154,6 +164,7 @@ sudo npm install
 sudo npm run build          # 必须先构建：缺 web/dist 时访问 / 会 404
 ```
 
+> 构建需要 Go >= 1.23（没有的话 `install.sh` 会自动装）与 Node.js >= 22.13.0（构建前端用）。
 > 应用目录必须在 `/opt` 或 `/srv` 下面。unit 里开了 `ProtectHome=true`，
 > 家目录（`/home/*`、`/root/*`）下的路径服务读不到。
 > 确实要放别处时，可以用 `ALLOWED_APP_DIR_PREFIXES` 环境变量放宽这个限制。
@@ -171,7 +182,7 @@ sudo ./deploy/install-systemd.sh --with-cron     # 顺带装每日备份定时�
 
 | 步骤 | 说明 |
 | --- | --- |
-| 前置检查 | Node 版本 >= 22.13.0、`server/dist/index.js` 与 `web/dist/index.html` 存在、应用目录在允许的前缀下 |
+| 前置检查 | Node 版本 >= 22.13.0（备份脚本用）、`server/bin/cert-monitor` 与 `web/dist/index.html` 存在、应用目录在允许的前缀下 |
 | 服务账户 | 建系统账户 `certmon`（nologin 登录） |
 | 数据目录 | 建 `/opt/cert-monitor/data` 并授权给该账户 |
 | 环境变量 | 生成 `/etc/cert-monitor/cert-monitor.env`（已存在则不覆盖），权限 640 |
@@ -225,7 +236,7 @@ systemctl start cert-monitor-backup.service       # 立刻手动备份一次
 | `HOST` | `127.0.0.1` | 监听地址；需要内网访问时设为 `0.0.0.0` |
 | `DATA_DIR` | `<仓库>/data` | 数据目录（日志、备份、pid 文件都在这里） |
 | `DB_PATH` | `<DATA_DIR>/cert-monitor.db` | SQLite 数据库文件路径 |
-| `LOG_LEVEL` | `info` | Fastify 日志级别（`fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent`） |
+| `LOG_LEVEL` | `info` | 日志级别（`fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent`），语义与原 pino 版本一致。低于该级别的日志不输出 |
 | `BASE_URL` | 空 | 对外可访问的站点根地址，用于通知消息里附带回到面板的链接，例如 `http://127.0.0.1:3000`；留空则不带链接 |
 | `ALLOW_PRIVATE_TARGETS` | `true` | 是否允许检测内网/私网地址；对外开放时应设为 `false` |
 | `CORS_ORIGINS` | 空 | 允许跨域访问的来源白名单，多个用逗号分隔；留空即完全关闭 CORS |
@@ -357,6 +368,8 @@ npm start
 轮转规则：
 
 - **按天切分**：文件名带日期，跨天时守护进程自动切换到新日期的文件，旧文件保留不动。
+- **按级别分流**：后端的 `debug`/`info` 走 stdout（落进 `server-*.log`），
+  `warn`/`error`/`fatal` 走 stderr（落进 `server-error-*.log`）。
 - **自动清理**：超过保留天数的旧日志会被删除，默认 **30 天**；只匹配 `server-<日期>.log` /
   `server-error-<日期>.log` 两种命名，其它文件一律不动。
 - 自定义保留天数：
@@ -396,8 +409,12 @@ Get-Content .\data\logs\server-error-2026-12-25.log -Encoding UTF8 -Tail 100
 - 手动触发一次清理：把间隔调小后重启，或直接执行下面的 SQL：
 
 ```bash
-node -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('data/cert-monitor.db');db.exec(\"DELETE FROM certificates WHERE fetched_at < datetime('now','-180 days')\");db.close()"
+# 用仓库里自带的备份脚本触发一次清理，或直接用 sqlite3 执行 SQL
+sqlite3 data/cert-monitor.db "DELETE FROM certificates WHERE fetched_at < datetime('now','-180 days');"
 ```
+
+> 也可以直接用后端自带的清理逻辑：把 `RETENTION_CLEANUP_INTERVAL_MS` 调小后重启，
+> 或在服务已停止时用 `sqlite3` 命令执行上面的 SQL。
 
 ---
 
@@ -424,7 +441,7 @@ curl http://127.0.0.1:3000/api/health
 
 | 现象 | 排查步骤 |
 | --- | --- |
-| **端口被占用**（启动报 `EADDRINUSE`） | `Get-NetTCPConnection -LocalPort 3000 -State Listen` 查出占用进程；改 `PORT` 环境变量，或结束旧进程。守护脚本会反复重启失败的进程，先 `-Stop` 再处理。 |
+| **端口被占用**（启动报 `address already in use`） | `Get-NetTCPConnection -LocalPort 3000 -State Listen` 查出占用进程；改 `PORT` 环境变量，或结束旧进程。守护脚本会反复重启失败的进程，先 `-Stop` 再处理。 |
 | **前端 404**（`/` 打不开，接口正常） | 99% 是没构建前端：确认 `web/dist/index.html` 存在；不存在则执行 `npm run build` 后重启。静态路由只在启动时注册一次，后构建前端需要重启服务。 |
 | **数据库打不开 / 无写权限** | 检查 `DATA_DIR`、`DB_PATH` 指向的目录是否存在且当前账户可写；Windows 上确认数据目录未被杀毒软件锁定。首次运行会自动建库。 |
 | **证书检测全部失败（unreachable）** | 检查目标端口是否可达（`Test-NetConnection example.com -Port 443`）；容器/虚拟机内 `ALLOW_PRIVATE_TARGETS` 是否需要调整；代理环境下 TLS 握手会被拦截；查看 `data/logs/server-error-*.log` 里的具体错误。 |
@@ -433,7 +450,8 @@ curl http://127.0.0.1:3000/api/health
 | **磁盘占用持续增长** | 确认保留策略生效（`RETENTION_*` 未被设成 0）；确认日志在按天切分（用守护脚本启动）；必要时手动执行备份脚本并清理 `data/logs/`。 |
 | **服务进程莫名退出** | 看 `data/logs/server-YYYY-MM-DD.log` 末尾；守护脚本会自动重启（首次间隔 10 秒，之后递增）。频繁重启说明有崩溃，请看 `server-error-*.log`。 |
 | **备份不完整 / 恢复后数据缺失** | 备份必须用 `VACUUM INTO`（脚本已封装），不要手工复制 `.db`；恢复前必须停服，并删除残留的 `-wal`/`-shm` 文件。 |
-| **守护脚本报「未找到前端构建产物」** | 先在项目根目录执行 `npm run build`，再启动。 |
+| **守护脚本报「未找到前端构建产物」** | 先在项目根目录执行 `npm run build`（会同时编译后端二进制），再启动。 |
+| **日志太吵** | 把 `LOG_LEVEL` 设成 `warn` 或 `error`。Go 版每条 HTTP 请求会记一行 info（与原 pino 版本一致），Prometheus 抓 `/metrics` 也会被记下来。 |
 
 ---
 

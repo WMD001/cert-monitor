@@ -35,7 +35,7 @@ not_contains() {
 }
 
 rm -rf "$SANDBOX"
-mkdir -p "$STUB_DIR" "$APP_DIR/server/dist" "$APP_DIR/web/dist" "$APP_DIR/deploy" "$APP_DIR/scripts" \
+mkdir -p "$STUB_DIR" "$APP_DIR/server/bin" "$APP_DIR/web/dist" "$APP_DIR/deploy" "$APP_DIR/scripts" \
          "$UNIT_DIR" "$ENV_DIR"
 
 # ---------------------------------------------------------------- 造桩
@@ -82,8 +82,9 @@ export SYSTEMD_ENV_DIR="$ENV_DIR"
 
 # ---------------------------------------------------------------- 准备被测脚本的依赖
 
-# 用占位产物，不依赖仓库是否已经构建过（dist/ 是 gitignore 的，fresh clone 里没有）
-printf '// test placeholder\n' > "$APP_DIR/server/dist/index.js"
+# 用占位产物，不依赖仓库是否已经构建过（bin/ 与 dist/ 都是 gitignore 的，fresh clone 里没有）
+printf '#!/bin/sh\necho "test placeholder"\n' > "$APP_DIR/server/bin/cert-monitor"
+chmod +x "$APP_DIR/server/bin/cert-monitor"
 printf '<!doctype html><html></html>\n' > "$APP_DIR/web/dist/index.html"
 cp "$REPO_ROOT/deploy/"* "$APP_DIR/deploy/"
 cp "$REPO_ROOT/scripts/backup.mjs" "$APP_DIR/scripts/"
@@ -110,6 +111,7 @@ ENVFILE="$(cat "$ENV_DIR/cert-monitor.env" 2>/dev/null)"
 CALLS="$(cat "$LOG" 2>/dev/null)"
 
 contains "主 unit 指向实际应用目录" "$UNIT" "WorkingDirectory=$APP_DIR"
+contains "主 unit 用的是 Go 可执行文件" "$UNIT" "ExecStart=$APP_DIR/server/bin/cert-monitor"
 contains "主 unit 指向实际 env 文件" "$UNIT" "EnvironmentFile=$ENV_DIR/cert-monitor.env"
 contains "主 unit 只放行 data 目录可写" "$UNIT" "ReadWritePaths=$APP_DIR/data"
 contains "主 unit 使用服务账户" "$UNIT" "User=certmon"

@@ -5,6 +5,7 @@
  * 职责：
  * 1. 以守护方式运行后端：子进程退出后自动重启，重启间隔至少 10 秒并逐次增大，
  *    避免崩溃循环把磁盘写满。
+ *    后端是编译好的 Go 可执行文件（server/bin/cert-monitor），守护进程直接拉起它。
  * 2. 日志按天切分：stdout -> data/logs/server-YYYY-MM-DD.log，
  *    stderr -> data/logs/server-error-YYYY-MM-DD.log，
  *    并清理超过保留天数（默认 30 天）的旧日志。
@@ -212,7 +213,12 @@ async function runSupervisor(logKeepDays) {
   const logsDir = path.join(dataDir, 'logs');
   const pidFile = path.join(dataDir, 'server.pid');
   const webDist = path.join(repoRoot, 'web', 'dist');
-  const serverEntry = path.join(repoRoot, 'server', 'dist', 'index.js');
+  const serverBin = path.join(
+    repoRoot,
+    'server',
+    'bin',
+    process.platform === 'win32' ? 'cert-monitor.exe' : 'cert-monitor',
+  );
 
   if (!fs.existsSync(webDist)) {
     console.error(
@@ -222,9 +228,9 @@ async function runSupervisor(logKeepDays) {
     );
     process.exit(1);
   }
-  if (!fs.existsSync(serverEntry)) {
+  if (!fs.existsSync(serverBin)) {
     console.error(
-      `未找到后端构建产物：${serverEntry}\n请先在项目根目录执行：npm run build`,
+      `未找到后端构建产物：${serverBin}\n请先在项目根目录执行：npm run build`,
     );
     process.exit(1);
   }
@@ -279,7 +285,7 @@ async function runSupervisor(logKeepDays) {
   };
 
   const spawnChild = () => {
-    const child = spawn(process.execPath, ['--no-warnings=ExperimentalWarning', serverEntry], {
+    const child = spawn(serverBin, [], {
       cwd: repoRoot,
       env: { ...process.env },
       stdio: ['ignore', 'pipe', 'pipe'],
