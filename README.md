@@ -151,13 +151,12 @@ cd /opt/cert-monitor
 sudo ./deploy/install-systemd.sh
 ```
 
-`install-systemd.sh` 会创建 `certmon` 系统账户、`$APP_DIR/data` 数据目录、  
-`$APP_DIR/cert-monitor.yml` 配置文件与 `$APP_DIR/systemd/` 下的 unit，  
+`install-systemd.sh` 默认以当前所在目录为应用目录，会创建 `certmon` 系统账户、
+`$APP_DIR/data` 数据目录、`$APP_DIR/cert-monitor.yml` 配置文件与 `$APP_DIR/systemd/` 下的 unit，
 再通过 `systemctl link` 注册并启用启动。  
 可选参数：`--with-timer`（每日凌晨 3 点备份）、`--uninstall`（停服解除注册，保留配置与数据）。
 
-> 应用目录须在 `/opt` 或 `/srv` 下（unit 开了 `ProtectHome=true`，家目录读不到），  
-> 可用 `ALLOWED_APP_DIR_PREFIXES` 放宽。若缺少 `web/dist`，后端不注册静态路由，访问 `/` 会 404。
+> 若缺少 `web/dist`，后端不注册静态路由，访问 `/` 会 404。
 
 ### Release 压缩包部署（免构建工具）
 
@@ -165,29 +164,32 @@ sudo ./deploy/install-systemd.sh
 （`cert-monitor-linux-amd64.tar.gz` 或 `cert-monitor-linux-arm64.tar.gz`），上传到服务器并解压：
 
 ```bash
-tar -xzf cert-monitor-linux-amd64.tar.gz   # 自动解出 cert-monitor-linux-amd64/ 目录
+tar -xzf cert-monitor-linux-amd64.tar.gz   # 解出 cert-monitor-linux-amd64/，即应用目录
 cd cert-monitor-linux-amd64
+cp cert-monitor.yml.example cert-monitor.yml
+./server/bin/cert-monitor                  # 直接运行：数据写在 ./data/
+# 或交给 systemd 接管（默认就地安装，沿用上面的配置与数据）：
 sudo ./install-service.sh
-# 自定义目录：sudo APP_DIR=/srv/cert-monitor ./install-service.sh
+# 也可指定其他应用目录：sudo APP_DIR=/srv/cert-monitor ./install-service.sh
 ```
 
-每个包只含对应架构的一个 Linux 静态二进制、`web/dist`、YAML 模板与安装 / 卸载脚本。  
-脚本校验二进制架构，把二进制、前端、`cert-monitor.yml`、systemd unit 与 `data/`
-**全部装到应用目录**（默认 `/opt/cert-monitor`），并用 `systemctl link` 指向应用目录内的 unit 启用服务。  
-卸载：`sudo APP_DIR=/opt/cert-monitor ./uninstall-service.sh`（停服解除注册，保留应用目录内配置与数据）。  
+每个包只含对应架构的一个 Linux 静态二进制（已带执行权限）、`web/dist`、YAML 模板与安装 / 卸载脚本，
+包内目录结构与运行目录一致。默认配置中 `mon_data_dir: data`，相对路径按配置文件所在目录解析，
+因此直接运行二进制与 systemd 服务启动共用同一套 `cert-monitor.yml` 与 `data/`。
+脚本校验二进制架构，通过 `systemctl link` 指向应用目录内的 unit 启用服务；已有配置和数据库会原样保留。  
+卸载：`sudo ./uninstall-service.sh`（停服解除注册，保留应用目录内配置与数据）。  
 仓库中对应脚本为 `deploy/install-service.sh` 与 `deploy/uninstall-service.sh`。
 
 ### 路径与日常运维
 
-两种方式一致：`cert-monitor.yml`、`systemd/` 下的 unit 与 `data/` 都在应用目录内  
-（默认 `/opt/cert-monitor`）；`/etc/systemd/system` 中仅由 systemctl 建立指向应用目录 unit 的软链，  
-运行日志由 journald 管理。
+两种方式一致：`cert-monitor.yml`、`systemd/` 下的 unit 与 `data/` 都在应用目录内；
+`/etc/systemd/system` 中仅由 systemctl 建立指向应用目录 unit 的软链，运行日志由 journald 管理。
 
 ```bash
 systemctl status cert-monitor.service           # 状态
 systemctl restart cert-monitor.service          # 重启（改配置后执行）
 journalctl -u cert-monitor.service -f           # 实时日志
-sudo vi /opt/cert-monitor/cert-monitor.yml      # 改配置（改完 restart）
+sudo vi ./cert-monitor.yml                      # 在应用目录内改配置（改完 restart）
 ```
 
 部署脚本自测（无需 systemd / root / 联网）：
@@ -299,7 +301,8 @@ bash tests/linux-install-test.sh
 对应的环境变量为其大写形式（如 `mon_port` ↔ `MON_PORT`）。
 systemd 部署时 unit 通过 `MON_CONFIG_FILE` 指向应用目录内的 YAML；
 直接运行二进制时默认读取当前目录或可执行文件所在目录的 `cert-monitor.yml`，
-也可用 `MON_CONFIG_FILE` 显式指定。
+也可用 `MON_CONFIG_FILE` 显式指定。配置中的相对路径（如模板中的 `mon_data_dir: data`）
+一律相对配置文件所在目录解析，与启动时的当前工作目录无关。
 
 | YAML 键 / 环境变量（去掉 `mon_` → `MON_`） | 默认值                          | 说明                                                     |
 | ---------------------------------------- | ---------------------------- | ------------------------------------------------------ |

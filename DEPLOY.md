@@ -104,9 +104,8 @@ sudo cp -r <构建机>/web/dist /opt/cert-monitor/web/dist
 ```
 
 > 缺 `web/dist` 时后端不会注册静态路由，访问 `/` 会 404。
-> 应用目录必须在 `/opt` 或 `/srv` 下面。unit 里开了 `ProtectHome=true`，
-> 家目录（`/home/*`、`/root/*`）下的路径服务读不到。
-> 确实要放别处时，可以用 `ALLOWED_APP_DIR_PREFIXES` 环境变量放宽这个限制。
+> `/opt/cert-monitor` 仅为示例路径，应用目录可以是任意绝对路径；`install-systemd.sh`
+> 默认以执行时的当前目录为应用目录，也可用 `APP_DIR=` 显式指定。
 
 ##### 第 2 步：装成 systemd 服务
 
@@ -120,10 +119,10 @@ sudo ./deploy/install-systemd.sh --with-timer    # 顺带装每日凌晨 3 点�
 
 | 步骤 | 说明 |
 | --- | --- |
-| 前置检查 | `server/bin/cert-monitor` 与 `web/dist/index.html` 存在、应用目录在允许的前缀下 |
+| 前置检查 | `server/bin/cert-monitor` 与 `web/dist/index.html` 存在、`APP_DIR` 为绝对路径 |
 | 服务账户 | 建系统账户 `certmon`（nologin 登录） |
-| 数据目录 | 建 `/opt/cert-monitor/data` 并授权给该账户 |
-| YAML 配置 | 生成应用目录内的 `$APP_DIR/cert-monitor.yml`（已存在则保留并校正 `mon_data_dir`），权限 640 |
+| 数据目录 | 建 `$APP_DIR/data` 并授权给该账户 |
+| YAML 配置 | 从模板生成 `$APP_DIR/cert-monitor.yml`（`mon_data_dir: data`）；已存在则保留，仅清理指向应用目录外的路径覆盖，权限 640 |
 | unit 文件 | 在 `$APP_DIR/systemd/` 生成 unit 并按实际目录改写路径，用 `systemctl link` 注册；`/etc/systemd/system` 下只由 systemd 建立指向该文件的软链 |
 | 备份定时 | `--with-timer` 时在 `$APP_DIR/systemd/` 生成备份 unit/timer 并启用 |
 
@@ -144,19 +143,24 @@ sudo systemctl restart cert-monitor.service
 `cert-monitor-linux-amd64.tar.gz` 或 `cert-monitor-linux-arm64.tar.gz` 并上传到服务器：
 
 ```bash
-tar -xzf cert-monitor-linux-amd64.tar.gz   # 默认解出 cert-monitor-linux-amd64/ 目录
+tar -xzf cert-monitor-linux-amd64.tar.gz   # 解出 cert-monitor-linux-amd64/，即应用目录
 cd cert-monitor-linux-amd64
+cp cert-monitor.yml.example cert-monitor.yml
+./server/bin/cert-monitor                  # 直接运行：数据写在 ./data/
+# 或交给 systemd 接管（默认就地安装，沿用上面的配置与数据）：
 sudo ./install-service.sh
-# 自定义应用目录：sudo APP_DIR=/srv/cert-monitor ./install-service.sh
+# 也可指定其他应用目录：sudo APP_DIR=/srv/cert-monitor ./install-service.sh
 ```
 
-每个包只含对应架构的一个 Linux 静态二进制。脚本校验二进制架构与本机一致，自动创建 `certmon` 账户，
-把二进制、`web/dist`、`cert-monitor.yml`、systemd unit 与 `data/` 全部放进应用目录，
+每个包只含对应架构的一个 Linux 静态二进制（已带执行权限），包内目录结构与运行目录一致。
+脚本校验二进制架构与本机一致，自动创建 `certmon` 账户，在应用目录内生成 unit 与 `data/`，
 再用 `systemctl link` 指向应用目录内的 unit 启用启动；运行时不需要 Node.js / Go / gcc。
+默认配置的 `mon_data_dir: data` 相对配置文件所在目录解析，因此直接运行二进制与 systemd 服务
+使用同一套 `cert-monitor.yml` 和 `data/`，已有配置与数据库不会被覆盖。
 `/etc/systemd/system` 下只由 systemctl 建立软链接，不写配置文件。
 仓库中对应脚本为 `deploy/install-service.sh` 与 `deploy/uninstall-service.sh`。
 
-卸载：`sudo APP_DIR=/opt/cert-monitor ./uninstall-service.sh`（停服并解除 systemd 注册，保留应用目录内的 unit、cert-monitor.yml 与数据）。
+卸载：`sudo ./uninstall-service.sh`（停服并解除 systemd 注册，保留应用目录内的 unit、cert-monitor.yml 与数据）。
 
 #### 日常运维命令
 
@@ -196,6 +200,7 @@ systemctl start cert-monitor-backup.service       # 立刻手动备份一次
 所有名称统一带 `mon` 前缀：YAML 键为小写 `mon_*`，对应环境变量为其大写形式（`mon_port` ↔ `MON_PORT`）。
 systemd 部署时 unit 通过 `Environment=MON_CONFIG_FILE=$APP_DIR/cert-monitor.yml` 指定配置文件；
 直接运行二进制时默认读取当前目录或可执行文件所在目录的 `cert-monitor.yml`（也可用 `MON_CONFIG_FILE` 指定）。
+配置中的相对路径（如模板中的 `mon_data_dir: data`）一律相对配置文件所在目录解析，与启动时的工作目录无关。
 修改 YAML 后需重启服务才会生效。
 
 | YAML 键 / 环境变量 | 默认值 | 说明 |
