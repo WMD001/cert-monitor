@@ -10,12 +10,15 @@
 #   # 普通用户安装（用自带守护脚本跑，不需要 root）
 #   bash install.sh
 #
-#   # 私有仓库：带 token 一行命令（脚本自己会去 clone）
-#   curl -fsSL -H "Authorization: token $GITHUB_TOKEN" \
-#     https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
+#   # 全新机器，一行命令拉取并跑起来
+#   curl -fsSL https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
 #
 #   # 已经 clone 下来了，在仓库目录里跑
 #   git clone https://github.com/WMD001/cert-monitor.git && cd cert-monitor && bash install.sh
+#
+#   # 私有仓库：带 token 一行命令（脚本自己会去 clone）
+#   curl -fsSL -H "Authorization: token $GITHUB_TOKEN" \
+#     https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
 #
 # 选项：
 #   --dir <路径>       安装目录（默认 root+systemd 用 /opt/cert-monitor，普通用户用 ~/cert-monitor）
@@ -32,8 +35,8 @@
 #
 # 环境变量：REPO_URL / BRANCH / PORT / HOST / INSTALL_DIR / SERVICE_USER / GITHUB_TOKEN / GH_TOKEN
 #
-# 说明：私有仓库的 raw 文件需要鉴权，所以「一行命令」必须带 token；
-#       没有 token 时用「先 clone 再跑脚本」的方式。
+# 说明：公开仓库可以直接一行命令装；私有仓库的 raw 文件需要鉴权，
+#       得带 token，或用「先 clone 再跑脚本」的方式。
 
 set -euo pipefail
 

@@ -119,10 +119,16 @@ sudo bash install.sh
 `npm ci`、构建、建服务账户、装 unit 与 env 文件、授权数据目录、启用并启动服务、
 启用每日备份定时任务，最后自动做一次 `/api/health` 自检。
 
-私有仓库要先 clone（见 README「私有仓库怎么装」）：
+私有仓库要先 clone（见 README「私有仓库怎么装」）；公开仓库直接一行命令即可：
 
 ```bash
-gh repo clone WMD001/cert-monitor ~/cert-monitor
+curl -fsSL https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
+```
+
+或先 clone 再跑：
+
+```bash
+git clone https://github.com/WMD001/cert-monitor.git ~/cert-monitor
 cd ~/cert-monitor && sudo bash install.sh
 ```
 

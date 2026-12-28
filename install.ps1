@@ -9,14 +9,19 @@
   首次运行需要安装 Node.js（>= 22.13.0）与 Git。
 
 .EXAMPLE
-  # 已经 clone 下来了，在仓库目录里跑（私有仓库推荐）
-  gh repo clone WMD001/cert-monitor $env:USERPROFILE\cert-monitor
+  # 全新机器，一行命令拉取并跑起来
+  irm https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.ps1 | iex
+
+.EXAMPLE
+  # 已经 clone 下来了，在仓库目录里跑
+  git clone https://github.com/WMD001/cert-monitor.git $env:USERPROFILE\cert-monitor
   cd $env:USERPROFILE\cert-monitor
   .\install.ps1
 
 .EXAMPLE
-  # 全新机器，且仓库为公开时，一行命令拉取并跑起来
-  irm https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.ps1 | iex
+  # 私有仓库：带 token 一行命令（脚本自己会去 clone）
+  irm -Headers @{ Authorization = "token $env:GITHUB_TOKEN" } `
+    https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.ps1 | iex
 
 .EXAMPLE
   # 指定安装目录与端口

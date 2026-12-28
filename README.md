@@ -175,7 +175,7 @@ sudo bash install.sh
 |---|---|
 | 装系统依赖 | 缺 `git` / `curl` 会用发行版的包管理器自动装（apt / dnf / yum / zypper / apk / pacman） |
 | 装 Node.js | 缺 Node 或版本低于 **22.13.0** 时自动装：root 用系统包或 NodeSource，普通用户用 nvm |
-| 拉源码 | 私有仓库走 `--token` / `GITHUB_TOKEN`；已有源码目录则跳过，在原地更新 |
+| 拉源码 | 公开仓库直接 clone；私有仓库可加 `--token` / `GITHUB_TOKEN`；已有源码目录则跳过，在原地更新 |
 | 装依赖 | 有 lockfile 用 `npm ci`，失败回退 `npm install` |
 | 构建 | **必须先构建**：后端启动时若找不到 `web/dist` 就不注册静态路由，访问 `/` 会 404 |
 | 注册服务 | root + systemd → 装成 `cert-monitor.service`（专用账户 `certmon`、日志进 journald、崩溃自动重启） |
@@ -217,10 +217,39 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Port 3100
 
 详见 [DEPLOY.md](DEPLOY.md)。
 
+### 一行命令（跨平台）
+
+本仓库是**公开仓库**，`raw.githubusercontent.com` 可以直接拉，所以最省事的就是一行命令：
+
+```bash
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
+```
+
+```powershell
+# Windows
+irm https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.ps1 | iex
+```
+
+### 先 clone 再跑脚本
+
+想先看看代码、或需要改配置再装，就先 clone（脚本检测到当前目录已经是源码时会跳过拉取这一步）：
+
+```bash
+git clone https://github.com/WMD001/cert-monitor.git ~/cert-monitor
+cd ~/cert-monitor && sudo bash install.sh
+```
+
+```powershell
+git clone https://github.com/WMD001/cert-monitor.git $env:USERPROFILE\cert-monitor
+cd $env:USERPROFILE\cert-monitor
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
 ### 私有仓库怎么装
 
-本仓库默认是**私有仓库**，`raw.githubusercontent.com` 拉私有文件需要鉴权，
-所以「一行命令」必须带上 token（token 权限只要 `repo` 即可）：
+如果哪天把这个仓库改回私有，`raw.githubusercontent.com` 拉私有文件就需要鉴权了，
+一行命令得带上 token（token 权限只要 `repo` 即可）：
 
 ```bash
 # Linux / macOS：脚本自己负责 clone
@@ -234,28 +263,7 @@ irm -Headers @{ Authorization = "token $env:GITHUB_TOKEN" } `
   https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.ps1 | iex
 ```
 
-没有 token、或不想用命令行 token 时，**先 clone 再跑脚本**最省事
-（脚本检测到当前目录已经是源码时会跳过拉取这一步）：
-
-```bash
-gh repo clone WMD001/cert-monitor ~/cert-monitor
-cd ~/cert-monitor && sudo bash install.sh
-```
-
-```powershell
-gh repo clone WMD001/cert-monitor $env:USERPROFILE\cert-monitor
-cd $env:USERPROFILE\cert-monitor
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-没有 `gh` 命令时用普通 git 也行（私有仓库需要先配好 GitHub 凭据）：
-
-```bash
-git clone https://github.com/WMD001/cert-monitor.git ~/cert-monitor
-```
-
-> 如果把仓库改成公开（`gh repo edit WMD001/cert-monitor --visibility public`），
-> 上面带 token 的一行命令就能简化成不带 token 的版本。
+没有 token 时，就用上面的「先 clone 再跑脚本」方式（私有仓库需要先配好 GitHub 凭据）。
 
 ## 环境变量
 
