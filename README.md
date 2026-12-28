@@ -126,30 +126,43 @@
 
 ```
 monitor/
-├── server/                     后端（Go）
-│   ├── cmd/cert-monitor/        程序入口
+├── server/                      后端（Go，单二进制）
+│   ├── cmd/cert-monitor/         程序入口
 │   └── internal/
-│       ├── collector/           TLS 采集 + 证书链校验
-│       │   ├── tls.go           握手取证书、自建验证路径
-│       │   └── oid.go           DER 解析，提取签名算法
-│       ├── config/              环境变量配置
-│       ├── domain/              领域模型
-│       │   ├── types.go         状态、事件、渠道类型
-│       │   └── evaluator.go     状态机与阈值评估
-│       ├── httpapi/             REST API（路由、schema、参数校验）
-│       ├── lib/                 纯逻辑工具（批量导入解析、网络地址判定、参数校验、时间格式化）
-│       ├── notifier/            邮件 / Webhook / 企业微信适配器与派发
-│       ├── scheduler/           错峰调度与并发池
-│       ├── service/             检测编排（采集→评估→事件→通知）
-│       └── store/               数据层（迁移 + 仓储 + 指标 + 保留策略）
-├── web/                        前端（React 19）
-│   └── src/
-│       ├── pages/               总览 / 监控目标 / 详情 / 事件 / 设置
-│       └── components/          布局、徽标、弹窗、批量导入
-├── scripts/                    运维脚本：构建后端、备份、守护启动、开机自启
-├── deploy/                     Linux 部署件：systemd unit 与安装脚本
-├── DEPLOY.md                   部署手册
+│       ├── collector/            TLS 采集 + 证书链校验（tls.go / oid.go）
+│       ├── config/               环境变量配置
+│       ├── domain/               领域模型与状态机（types.go / evaluator.go）
+│       ├── httpapi/              REST API（路由、schema、参数校验）
+│       ├── lib/                  批量导入解析、网络地址判定、参数与时间工具
+│       ├── logging/              分级日志
+│       ├── notifier/             邮件 / Webhook / 企业微信适配器与派发
+│       ├── scheduler/            错峰调度与并发池
+│       ├── service/              检测编排（采集→评估→事件→通知）
+│       └── store/                数据层（迁移 + 仓储 + 指标 + 保留策略）
+├── web/                         前端（React 19 + Vite 8）
+│   ├── src/pages/                总览 / 监控目标 / 详情 / 事件 / 设置
+│   └── src/components/           布局、徽标、弹窗、批量导入
+├── deploy/                      Linux 部署件（所有服务化脚本与 unit 模板）
+│   ├── install-systemd.sh        源码部署：建账户、生成 env、装 unit、启用服务
+│   ├── install-service.sh        Release 包部署：安装二进制、web/dist、env 并接管服务
+│   ├── uninstall-service.sh      Release 包卸载：停服并移除 unit（保留应用目录）
+│   ├── cert-monitor.service      主服务 unit 模板
+│   ├── cert-monitor-backup.service / .timer   每日备份定时任务
+│   └── cert-monitor.env.example  环境变量模板
+├── scripts/                     构建后端、备份、守护启动、Windows 开机自启
+├── tests/                       Linux 安装脚本沙箱自测
+├── install.sh / install.ps1     Linux / Windows 源码一键安装入口
+├── package.json                 npm workspaces 脚本入口（仅 web 工作区）
+├── README.md / DEPLOY.md        使用说明与部署手册
+└── dist/release/                本地打包的 Linux Release 产物（不纳入版本控制）
 ```
+
+> 两种 Linux 安装方式：
+> - **源码安装**：`install.sh` → 调用 `deploy/install-systemd.sh`，会安装 Go/Node 并编译源码。
+> - **Release 包安装**：下载 `cert-monitor-linux.tar.gz`，解压后运行包内的 `install-service.sh`；
+>   运行时不依赖 Node.js / Go / gcc，env 与数据全部位于应用目录。
+> 两种方式都把 `cert-monitor.env` 与 `data/` 放在应用目录（默认 `/opt/cert-monitor`），
+> 仅在 `/etc/systemd/system` 写入 unit 文件供 systemctl 接管。
 
 ## 快速开始
 
@@ -218,10 +231,10 @@ sudo bash install.sh --help                    # 完整帮助
 装完之后的日常操作：
 
 ```bash
-systemctl status cert-monitor.service      # 看状态
-systemctl restart cert-monitor.service     # 重启
-journalctl -u cert-monitor.service -f      # 实时日志
-vi /etc/cert-monitor/cert-monitor.env      # 改配置（改完记得 restart）
+systemctl status cert-monitor.service           # 看状态
+systemctl restart cert-monitor.service          # 重启
+journalctl -u cert-monitor.service -f           # 实时日志
+sudo vi /opt/cert-monitor/cert-monitor.env      # 改配置（换过目录则用对应应用目录，改完记得 restart）
 ```
 
 安装脚本本身有自测（不需要 systemd、不需要 root、不需要联网）：
@@ -229,6 +242,25 @@ vi /etc/cert-monitor/cert-monitor.env      # 改配置（改完记得 restart）
 ```bash
 bash tests/linux-install-test.sh
 ```
+
+### Release 压缩包安装（Linux，免构建工具）
+
+不想装 Go / Node、也不想编译源码时，直接从 [Releases](https://github.com/WMD001/cert-monitor/releases)
+下载 `cert-monitor-linux.tar.gz`：
+
+```bash
+tar -xzf cert-monitor-linux.tar.gz
+cd cert-monitor-linux
+sudo ./install-service.sh
+```
+
+包内已包含按架构选择的 Linux 二进制（amd64 / arm64）、`web/dist`、env 模板与安装/卸载脚本。
+脚本会自动创建 `certmon` 系统账户，把二进制、前端、env 与数据目录**全部装到应用目录**
+（默认 `/opt/cert-monitor`，可用 `APP_DIR=/srv/cert-monitor` 覆盖），只在 `/etc/systemd/system`
+写入 unit 文件并启用服务。安装后访问 <http://127.0.0.1:7071>。
+
+卸载：`sudo ./uninstall-service.sh`（停服并移除 unit，保留应用目录内的配置与数据）。
+仓库中对应的脚本位于 `deploy/install-service.sh` 与 `deploy/uninstall-service.sh`。
 
 ### Windows
 
@@ -471,7 +503,7 @@ Markdown 模式下可以编辑模板，用 `{{占位符}}` 引用字段：
 设置环境变量 `BASE_URL`（如 `http://127.0.0.1:7071`）后，企业微信消息底部会附带
 「查看监控详情」链接，直接跳转到对应监控项。留空则不附带。
 
-
+## 安全
 
 本项目定位为**本机 / 内网自用**，未内置登录鉴权。若后续要开放给外部用户，
 必须先补上认证，并注意：

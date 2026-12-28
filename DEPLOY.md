@@ -126,7 +126,7 @@ sudo bash install.sh
 ```
 
 这一条命令包含下面「第 1～3 步」的全部内容：自动补齐 git / curl / Node.js / Go、拉源码、
-`npm ci`、构建、建服务账户、装 unit 与 env 文件、授权数据目录、启用并启动服务、
+`npm ci`、构建、建服务账户、在应用目录生成 env、装 unit、授权数据目录、启用并启动服务、
 启用每日备份定时任务，最后自动做一次 `/api/health` 自检。
 
 私有仓库要先 clone（见 README「私有仓库怎么装」）；公开仓库直接一行命令即可：
@@ -185,18 +185,36 @@ sudo ./deploy/install-systemd.sh --with-cron     # 顺带装每日备份定时�
 | 前置检查 | Node 版本 >= 22.13.0（备份脚本用）、`server/bin/cert-monitor` 与 `web/dist/index.html` 存在、应用目录在允许的前缀下 |
 | 服务账户 | 建系统账户 `certmon`（nologin 登录） |
 | 数据目录 | 建 `/opt/cert-monitor/data` 并授权给该账户 |
-| 环境变量 | 生成 `/etc/cert-monitor/cert-monitor.env`（已存在则不覆盖），权限 640 |
+| 环境变量 | 生成应用目录内的 `$APP_DIR/cert-monitor.env`（已存在则保留并校正数据路径），权限 640 |
 | unit 文件 | 装到 `/etc/systemd/system/cert-monitor.service`，路径按实际目录改写 |
 | 备份定时 | `--with-timer` 时启用 `cert-monitor-backup.timer`；`--with-cron` 时加一条 `0 3 * * *` 的 crontab |
 
-卸载：`sudo ./deploy/install-systemd.sh --uninstall`（停服务、删 unit 与 env，**保留数据目录**）。
+卸载：`sudo ./deploy/install-systemd.sh --uninstall`（停服务、删 unit，**保留应用目录内的 env 与数据**）。
 
 ##### 第 3 步：改配置
 
 ```bash
-sudo vi /etc/cert-monitor/cert-monitor.env
+sudo vi /opt/cert-monitor/cert-monitor.env
 sudo systemctl restart cert-monitor.service
 ```
+
+#### 用 Release 压缩包安装（无需 Go / Node）
+
+从 [Releases](https://github.com/WMD001/cert-monitor/releases) 下载 `cert-monitor-linux.tar.gz`：
+
+```bash
+tar -xzf cert-monitor-linux.tar.gz
+cd cert-monitor-linux
+sudo ./install-service.sh
+# 自定义应用目录：sudo APP_DIR=/srv/cert-monitor ./install-service.sh
+```
+
+脚本按 CPU 架构选用包内 amd64 / arm64 的 Linux 静态二进制，自动创建 `certmon` 账户，
+把二进制、`web/dist`、env 配置与 `data/` 全部放进应用目录，仅把 unit 写到
+`/etc/systemd/system/cert-monitor.service` 并启用启动；运行时不需要 Node.js / Go / gcc。
+仓库中对应脚本为 `deploy/install-service.sh` 与 `deploy/uninstall-service.sh`。
+
+卸载：`sudo ./uninstall-service.sh`（停服并移除 unit，保留应用目录内的 env 与数据）。
 
 #### 日常运维命令
 
