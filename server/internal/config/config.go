@@ -106,8 +106,10 @@ func Get() *Config {
 
 // Load 按「内置默认值 → YAML 配置文件 → MON_* 环境变量」的顺序加载配置。
 // configPath 为空时按默认规则查找应用目录下的 cert-monitor.yml；文件不存在不视为错误。
+// 配置中的相对路径一律相对配置文件所在目录（即应用目录）解析，与启动时的工作目录无关。
 func Load(configPath string) (*Config, error) {
 	cfg := defaults()
+	baseDir := ""
 	if configPath == "" {
 		configPath = resolveConfigFile()
 	}
@@ -117,24 +119,28 @@ func Load(configPath string) (*Config, error) {
 			return nil, err
 		}
 		cfg.ConfigFile = configPath
+		baseDir = filepath.Dir(configPath)
 		// 未显式指定数据目录时，默认放在配置文件所在目录下
-		cfg.DataDir = filepath.Join(filepath.Dir(configPath), "data")
+		cfg.DataDir = filepath.Join(baseDir, "data")
 		applyValues(cfg, values)
 	}
 	applyEnv(cfg)
 
+	if baseDir == "" {
+		baseDir = findRepoRoot()
+	}
 	if cfg.DataDir == "" {
-		cfg.DataDir = filepath.Join(findRepoRoot(), "data")
+		cfg.DataDir = filepath.Join(baseDir, "data")
 	}
 	if cfg.DBPath == "" {
 		cfg.DBPath = filepath.Join(cfg.DataDir, "cert-monitor.db")
 	}
 	if cfg.WebDist == "" {
-		cfg.WebDist = filepath.Join(findRepoRoot(), "web", "dist")
+		cfg.WebDist = filepath.Join(baseDir, "web", "dist")
 	}
-	cfg.DataDir = resolvePath(cfg.DataDir)
-	cfg.DBPath = resolvePath(cfg.DBPath)
-	cfg.WebDist = resolvePath(cfg.WebDist)
+	cfg.DataDir = resolvePath(cfg.DataDir, baseDir)
+	cfg.DBPath = resolvePath(cfg.DBPath, baseDir)
+	cfg.WebDist = resolvePath(cfg.WebDist, baseDir)
 	return cfg, nil
 }
 
@@ -329,12 +335,12 @@ func splitList(raw string) []string {
 	return items
 }
 
-// resolvePath 把相对路径转成基于当前工作目录的绝对路径。
-func resolvePath(path string) string {
+// resolvePath 把相对路径转成基于 baseDir 的绝对路径；绝对路径只做规范化。
+func resolvePath(path, baseDir string) string {
 	if filepath.IsAbs(path) {
 		return filepath.Clean(path)
 	}
-	abs, err := filepath.Abs(path)
+	abs, err := filepath.Abs(filepath.Join(baseDir, path))
 	if err != nil {
 		return path
 	}
@@ -345,7 +351,11 @@ func resolvePath(path string) string {
 // MON_CONFIG_FILE -> 当前工作目录 -> 可执行文件所在目录及其上级。
 func resolveConfigFile() string {
 	if explicit := os.Getenv(EnvPrefix + "CONFIG_FILE"); explicit != "" {
-		return resolvePath(explicit)
+		wd, err := os.Getwd()
+		if err != nil {
+			wd = "."
+		}
+		return resolvePath(explicit, wd)
 	}
 	if wd, err := os.Getwd(); err == nil {
 		if candidate := filepath.Join(wd, ConfigFileName); fileExists(candidate) {
@@ -380,7 +390,11 @@ func fileExists(path string) bool {
 // 判据是根目录下存在 web/ 目录（server/ 里没有）。
 func findRepoRoot() string {
 	if explicit := os.Getenv(EnvPrefix + "REPO_ROOT"); explicit != "" {
-		return resolvePath(explicit)
+		wd, err := os.Getwd()
+		if err != nil {
+			wd = "."
+		}
+		return resolvePath(explicit, wd)
 	}
 
 	if exe, err := os.Executable(); err == nil {

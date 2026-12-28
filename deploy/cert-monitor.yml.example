@@ -6,10 +6,10 @@ mon_host: 127.0.0.1
 mon_port: 7071
 
 # 数据目录（数据库、备份等持久化数据均在此）
-# 安装脚本会自动替换为应用目录下的 data
-mon_data_dir: /opt/cert-monitor/data
+# 相对路径按配置文件所在目录（应用目录）解析，二进制直跑与 systemd 服务共用同一套数据
+mon_data_dir: data
 
-# mon_db_path: /opt/cert-monitor/data/cert-monitor.db
+# mon_db_path: data/cert-monitor.db
 # mon_base_url: http://127.0.0.1:7071
 mon_log_level: info
 
@@ -22,5 +22,5 @@ mon_retention_notification_logs_days: 30
 mon_retention_cleanup_interval_ms: 21600000
 mon_email_timeout_ms: 15000
 
-# 备份脚本专用：保留最近多少份备份
+# 备份保留份数（cert-monitor backup 子命令使用）
 # mon_backup_keep: 14

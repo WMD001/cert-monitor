@@ -134,3 +134,36 @@ func Test非法YAML报错(t *testing.T) {
 		t.Fatal("非法 YAML 应返回错误")
 	}
 }
+
+func Test相对数据目录相对配置文件解析(t *testing.T) {
+	clearConfigEnv(t)
+	path := writeConfig(t, "mon_data_dir: data\nmon_db_path: data/cert-monitor.db\n")
+	appDir := filepath.Dir(path)
+
+	// 从与配置文件无关的目录启动，相对路径仍应落在应用目录内
+	other := t.TempDir()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(other); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(wd)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantData := filepath.Join(appDir, "data")
+	if cfg.DataDir != wantData {
+		t.Fatalf("相对数据目录应相对配置文件解析：期望 %s，实际 %s", wantData, cfg.DataDir)
+	}
+	wantDB := filepath.Join(wantData, "cert-monitor.db")
+	if cfg.DBPath != wantDB {
+		t.Fatalf("相对数据库路径应相对配置文件解析：期望 %s，实际 %s", wantDB, cfg.DBPath)
+	}
+	if strings.HasPrefix(cfg.DataDir, other) {
+		t.Fatalf("数据目录落在了工作目录而非应用目录：%s", cfg.DataDir)
+	}
+}
