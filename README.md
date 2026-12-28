@@ -78,7 +78,7 @@ monitor/
 │   ├── cmd/cert-monitor/         程序入口
 │   └── internal/
 │       ├── collector/            TLS 采集 + 证书链校验（tls.go / oid.go）
-│       ├── config/               环境变量配置
+│       ├── config/               YAML + MON_* 环境变量配置
 │       ├── domain/               领域模型与状态机（types.go / evaluator.go）
 │       ├── httpapi/              REST API（路由、schema、参数校验）
 │       ├── lib/                  批量导入解析、网络地址判定、参数与时间工具
@@ -91,12 +91,12 @@ monitor/
 │   ├── src/pages/                总览 / 监控目标 / 详情 / 事件 / 设置
 │   └── src/components/           布局、徽标、弹窗、批量导入
 ├── deploy/                      Linux 服务化脚本与 systemd 模板
-│   ├── install-systemd.sh        源码部署：建账户、生成 env、装 unit、启用服务
-│   ├── install-service.sh        Release 包部署：安装二进制、web/dist、env 并接管服务
+│   ├── install-systemd.sh        源码部署：建账户、生成 yml、装 unit、启用服务
+│   ├── install-service.sh        Release 包部署：安装二进制、web/dist、yml 并接管服务
 │   ├── uninstall-service.sh      Release 包卸载：停服并移除 unit（保留应用目录）
 │   ├── cert-monitor.service      主服务 unit 模板
 │   ├── cert-monitor-backup.service / .timer   每日备份定时任务
-│   └── cert-monitor.env.example  环境变量模板
+│   └── cert-monitor.yml.example  YAML 配置模板
 ├── scripts/                     构建后端、备份、守护启动、Windows 开机自启
 ├── tests/                       Linux 部署脚本沙箱自测
 ├── package.json                 npm workspaces 脚本入口（仅 web 工作区）
@@ -151,7 +151,7 @@ sudo ./deploy/install-systemd.sh
 ```
 
 `install-systemd.sh` 会创建 `certmon` 系统账户、`$APP_DIR/data` 数据目录、  
-`$APP_DIR/cert-monitor.env` 配置文件与 `$APP_DIR/systemd/` 下的 unit，  
+`$APP_DIR/cert-monitor.yml` 配置文件与 `$APP_DIR/systemd/` 下的 unit，  
 再通过 `systemctl link` 注册并启用启动。  
 可选参数：`--with-timer`（每日凌晨 3 点备份）、`--uninstall`（停服解除注册，保留配置与数据）。
 
@@ -160,33 +160,33 @@ sudo ./deploy/install-systemd.sh
 
 ### Release 压缩包部署（免构建工具）
 
-从 [Releases](https://github.com/WMD001/cert-monitor/releases) 获取  
-`cert-monitor-linux.tar.gz`，上传到服务器并解压：
+从 [Releases](https://github.com/WMD001/cert-monitor/releases) 按 CPU 架构获取对应包
+（`cert-monitor-linux-amd64.tar.gz` 或 `cert-monitor-linux-arm64.tar.gz`），上传到服务器并解压：
 
 ```bash
-tar -xzf cert-monitor-linux.tar.gz
-cd cert-monitor-linux
+tar -xzf cert-monitor-linux-amd64.tar.gz   # 自动解出 cert-monitor-linux-amd64/ 目录
+cd cert-monitor-linux-amd64
 sudo ./install-service.sh
 # 自定义目录：sudo APP_DIR=/srv/cert-monitor ./install-service.sh
 ```
 
-包内提供 amd64 / arm64 两个 Linux 静态二进制、`web/dist`、env 模板与安装 / 卸载脚本。  
-脚本按 CPU 架构选二进制，把二进制、前端、env、systemd unit 与 `data/` **全部装到应用目录**  
-（默认 `/opt/cert-monitor`），并用 `systemctl link` 指向应用目录内的 unit 启用服务。  
-卸载：`sudo ./uninstall-service.sh`（停服解除注册，保留应用目录内配置与数据）。  
+每个包只含对应架构的一个 Linux 静态二进制、`web/dist`、YAML 模板与安装 / 卸载脚本。  
+脚本校验二进制架构，把二进制、前端、`cert-monitor.yml`、systemd unit 与 `data/`
+**全部装到应用目录**（默认 `/opt/cert-monitor`），并用 `systemctl link` 指向应用目录内的 unit 启用服务。  
+卸载：`sudo APP_DIR=/opt/cert-monitor ./uninstall-service.sh`（停服解除注册，保留应用目录内配置与数据）。  
 仓库中对应脚本为 `deploy/install-service.sh` 与 `deploy/uninstall-service.sh`。
 
 ### 路径与日常运维
 
-两种方式一致：`cert-monitor.env`、`systemd/` 下的 unit 与 `data/` 都在应用目录内  
+两种方式一致：`cert-monitor.yml`、`systemd/` 下的 unit 与 `data/` 都在应用目录内  
 （默认 `/opt/cert-monitor`）；`/etc/systemd/system` 中仅由 systemctl 建立指向应用目录 unit 的软链，  
 运行日志由 journald 管理。
 
 ```bash
 systemctl status cert-monitor.service           # 状态
-systemctl restart cert-monitor.service          # 重启
+systemctl restart cert-monitor.service          # 重启（改配置后执行）
 journalctl -u cert-monitor.service -f           # 实时日志
-sudo vi /opt/cert-monitor/cert-monitor.env      # 改配置（改完 restart）
+sudo vi /opt/cert-monitor/cert-monitor.yml      # 改配置（改完 restart）
 ```
 
 部署脚本自测（无需 systemd / root / 联网）：
@@ -277,7 +277,7 @@ bash tests/linux-install-test.sh
 | `{{severity_raw}}` | 严重级别（英文标识） |   |                      |          |
 
 某一行占位符取到空值时整行不显示；未识别的占位符原样保留；留空使用默认模板。  
-设置环境变量 `BASE_URL`（如 `http://127.0.0.1:7071`）后，企业微信消息底部会附带回链。
+设置 `mon_base_url`（或 `MON_BASE_URL`，如 `http://127.0.0.1:7071`）后，企业微信消息底部会附带回链。
 
 ### 配置导出与导入
 
@@ -290,30 +290,40 @@ bash tests/linux-install-test.sh
 
 ## 7. 配置参考
 
-通过环境变量配置（systemd 部署时写在 `$APP_DIR/cert-monitor.env`）：
+运行时只有一个配置文件：`$APP_DIR/cert-monitor.yml`。配置优先级由低到高为：
 
-| 变量                                 | 默认值                          | 说明                                                     |
-| ---------------------------------- | ---------------------------- | ------------------------------------------------------ |
-| `HOST`                             | `127.0.0.1`                  | 监听地址；内网访问设为 `0.0.0.0`                                  |
-| `PORT`                             | `7071`                       | 监听端口                                                   |
-| `DATA_DIR`                         | `<repo>/data`                | 数据目录                                                   |
-| `DB_PATH`                          | `<DATA_DIR>/cert-monitor.db` | SQLite 文件路径                                            |
-| `DEFAULT_PORT`                     | `443`                        | 新建监控项的默认端口                                             |
-| `DEFAULT_FREQUENCY_MINUTES`        | `1440`                       | 默认检查周期（分钟）                                             |
-| `CHECK_CONCURRENCY`                | `10`                         | 并发检测数上限                                                |
-| `CHECK_TIMEOUT_MS`                 | `10000`                      | 单目标握手超时                                                |
-| `SCHEDULER_TICK_MS`                | `30000`                      | 调度扫描间隔                                                 |
-| `ALLOW_PRIVATE_TARGETS`            | `true`                       | 是否允许监控内网地址                                             |
-| `CORS_ORIGINS`                     | 空                            | 允许跨域的来源白名单，逗号分隔；默认关闭                                   |
-| `EMAIL_TIMEOUT_MS`                 | `15000`                      | 邮件渠道连接与收发超时                                            |
-| `RETENTION_CERTIFICATES_DAYS`      | `180`                        | 证书采集记录保留天数，`0` 为不清理                                    |
-| `RETENTION_EVENTS_DAYS`            | `90`                         | 事件记录保留天数，`0` 为不清理                                      |
-| `RETENTION_NOTIFICATION_LOGS_DAYS` | `30`                         | 推送日志保留天数，`0` 为不清理                                      |
-| `RETENTION_CLEANUP_INTERVAL_MS`    | `21600000`                   | 清理任务间隔（6 小时）                                           |
-| `BASE_URL`                         | 空                            | 对外站点根地址，用于在通知消息里附带回链                                   |
-| `BASE_PATH`                        | `/`                          | 构建前端时的资源根路径，子路径部署时用（如 `/cert-monitor/`）                |
-| `VITE_API_BASE`                    | `/api`                       | 前端调用接口的根路径，子路径部署时可覆盖                                   |
-| `LOG_LEVEL`                        | `info`                       | `fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent` |
+**二进制内置默认值 < `cert-monitor.yml` < `MON_*` 环境变量**
+
+所有名称统一带 `mon` 前缀，避免与系统或其他应用的变量重名。YAML 键为小写 `mon_*`，
+对应的环境变量为其大写形式（如 `mon_port` ↔ `MON_PORT`）。
+systemd 部署时 unit 通过 `MON_CONFIG_FILE` 指向应用目录内的 YAML；
+直接运行二进制时默认读取当前目录或可执行文件所在目录的 `cert-monitor.yml`，
+也可用 `MON_CONFIG_FILE` 显式指定。
+
+| YAML 键 / 环境变量（去掉 `mon_` → `MON_`） | 默认值                          | 说明                                                     |
+| ---------------------------------------- | ---------------------------- | ------------------------------------------------------ |
+| `mon_host` / `MON_HOST`                   | `127.0.0.1`                  | 监听地址；内网访问设为 `0.0.0.0`                                  |
+| `mon_port` / `MON_PORT`                   | `7071`                       | 监听端口                                                   |
+| `mon_data_dir` / `MON_DATA_DIR`           | `<配置文件所在目录>/data`       | 数据目录                                                   |
+| `mon_db_path` / `MON_DB_PATH`             | `<mon_data_dir>/cert-monitor.db` | SQLite 文件路径                                          |
+| `mon_default_port` / `MON_DEFAULT_PORT`   | `443`                        | 新建监控项的默认端口                                             |
+| `mon_default_frequency_minutes` / `MON_…` | `1440`                       | 默认检查周期（分钟）                                             |
+| `mon_check_concurrency` / `MON_…`         | `10`                         | 并发检测数上限                                                |
+| `mon_check_timeout_ms` / `MON_…`          | `10000`                      | 单目标握手超时                                                |
+| `mon_scheduler_tick_ms` / `MON_…`         | `30000`                      | 调度扫描间隔                                                 |
+| `mon_allow_private_targets` / `MON_…`     | `true`                       | 是否允许监控内网地址                                             |
+| `mon_cors_origins` / `MON_…`              | 空                            | 允许跨域的来源白名单，逗号分隔；默认关闭                                   |
+| `mon_email_timeout_ms` / `MON_…`          | `15000`                      | 邮件渠道连接与收发超时                                            |
+| `mon_retention_certificates_days` / `MON_…` | `180`                      | 证书采集记录保留天数，`0` 为不清理                                    |
+| `mon_retention_events_days` / `MON_…`     | `90`                         | 事件记录保留天数，`0` 为不清理                                      |
+| `mon_retention_notification_logs_days` / `MON_…` | `30`                   | 推送日志保留天数，`0` 为不清理                                      |
+| `mon_retention_cleanup_interval_ms` / `MON_…` | `21600000`               | 清理任务间隔（6 小时）                                           |
+| `mon_base_url` / `MON_BASE_URL`           | 空                            | 对外站点根地址，用于在通知消息里附带回链                                   |
+| `mon_log_level` / `MON_LOG_LEVEL`         | `info`                       | `fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent` |
+| `mon_backup_keep` / `MON_BACKUP_KEEP`     | `14`                         | 备份脚本保留份数（systemd timer 亦可通过 `--keep` 指定）             |
+
+构建前端时另有 `BASE_PATH`（默认 `/`）与 `VITE_API_BASE`（默认 `/api`）两个 Vite 变量，
+仅在 `npm run build` 阶段生效，不属于运行时配置。
 
 ---
 
@@ -402,7 +412,7 @@ groups:
 
 - 定位为**本机 / 内网自用**，未内置登录鉴权；对外开放前必须先补认证。
 - 监控器会主动连接任意地址，等价于开放的网络探测器。  
-  `ALLOW_PRIVATE_TARGETS=false` 可禁止解析到内网与保留地址，但仅对显式填写的  
+  `mon_allow_private_targets: false`（或 `MON_ALLOW_PRIVATE_TARGETS=false`）可禁止解析到内网与保留地址，但仅对显式填写的  
   `resolve_ip` 生效，域名解析结果需在 DNS 层面管控。
 - SMTP 密码、Webhook 密钥与企微机器人 key 存在 SQLite 中，接口返回会脱敏为 `***`，  
   数据库文件本身需按敏感文件保管。

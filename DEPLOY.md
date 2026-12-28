@@ -1,7 +1,7 @@
 # 部署手册（证书监控服务）
 
 本项目是一个单进程部署的 HTTPS 证书监控系统：后端（Go 单二进制）同时托管前端（React 构建产物）。
-本文件覆盖构建顺序、启动方式、环境变量、备份恢复、日志轮转、数据保留与故障排查。
+本文件覆盖构建顺序、启动方式、YAML 配置与 MON_* 环境变量、备份恢复、日志轮转、数据保留与故障排查。
 
 > 运行环境：**Go >= 1.23**（构建后端用）、**Node.js >= 22.13.0**（构建前端与跑备份 / 守护脚本用）。
 > 产出的服务端二进制运行时**只依赖操作系统**，不需要 Node.js，也不需要 CGO / gcc。
@@ -160,39 +160,40 @@ sudo ./deploy/install-systemd.sh --with-timer    # 顺带装每日凌晨 3 点�
 | 前置检查 | Node 版本 >= 22.13.0（备份脚本用）、`server/bin/cert-monitor` 与 `web/dist/index.html` 存在、应用目录在允许的前缀下 |
 | 服务账户 | 建系统账户 `certmon`（nologin 登录） |
 | 数据目录 | 建 `/opt/cert-monitor/data` 并授权给该账户 |
-| 环境变量 | 生成应用目录内的 `$APP_DIR/cert-monitor.env`（已存在则保留并校正数据路径），权限 640 |
+| YAML 配置 | 生成应用目录内的 `$APP_DIR/cert-monitor.yml`（已存在则保留并校正 `mon_data_dir`），权限 640 |
 | unit 文件 | 在 `$APP_DIR/systemd/` 生成 unit 并按实际目录改写路径，用 `systemctl link` 注册；`/etc/systemd/system` 下只由 systemd 建立指向该文件的软链 |
 | 备份定时 | `--with-timer` 时在 `$APP_DIR/systemd/` 生成备份 unit/timer 并启用 |
 
 所有配置文件与数据均位于应用目录 `$APP_DIR` 内；卸载时只解除 systemd 注册，不删除应用目录中的文件。
 
-卸载：`sudo ./deploy/install-systemd.sh --uninstall`（停服务、解除 systemd 注册，**保留应用目录内的 unit、env 与数据**）。
+卸载：`sudo ./deploy/install-systemd.sh --uninstall`（停服务、解除 systemd 注册，**保留应用目录内的 unit、cert-monitor.yml 与数据**）。
 
 ##### 第 3 步：改配置
 
 ```bash
-sudo vi /opt/cert-monitor/cert-monitor.env
+sudo vi /opt/cert-monitor/cert-monitor.yml
 sudo systemctl restart cert-monitor.service
 ```
 
 #### 用 Release 压缩包安装（无需 Go / Node）
 
-从 [Releases](https://github.com/WMD001/cert-monitor/releases) 获取 `cert-monitor-linux.tar.gz` 并上传到服务器：
+从 [Releases](https://github.com/WMD001/cert-monitor/releases) 按 CPU 架构获取
+`cert-monitor-linux-amd64.tar.gz` 或 `cert-monitor-linux-arm64.tar.gz` 并上传到服务器：
 
 ```bash
-tar -xzf cert-monitor-linux.tar.gz
-cd cert-monitor-linux
+tar -xzf cert-monitor-linux-amd64.tar.gz   # 默认解出 cert-monitor-linux-amd64/ 目录
+cd cert-monitor-linux-amd64
 sudo ./install-service.sh
 # 自定义应用目录：sudo APP_DIR=/srv/cert-monitor ./install-service.sh
 ```
 
-脚本按 CPU 架构选用包内 amd64 / arm64 的 Linux 静态二进制，自动创建 `certmon` 账户，
-把二进制、`web/dist`、env 配置、systemd unit 与 `data/` 全部放进应用目录，
+每个包只含对应架构的一个 Linux 静态二进制。脚本校验二进制架构与本机一致，自动创建 `certmon` 账户，
+把二进制、`web/dist`、`cert-monitor.yml`、systemd unit 与 `data/` 全部放进应用目录，
 再用 `systemctl link` 指向应用目录内的 unit 启用启动；运行时不需要 Node.js / Go / gcc。
 `/etc/systemd/system` 下只由 systemctl 建立软链接，不写配置文件。
 仓库中对应脚本为 `deploy/install-service.sh` 与 `deploy/uninstall-service.sh`。
 
-卸载：`sudo ./uninstall-service.sh`（停服并解除 systemd 注册，保留应用目录内的 unit、env 与数据）。
+卸载：`sudo APP_DIR=/opt/cert-monitor ./uninstall-service.sh`（停服并解除 systemd 注册，保留应用目录内的 unit、cert-monitor.yml 与数据）。
 
 #### 日常运维命令
 
@@ -224,40 +225,46 @@ systemctl start cert-monitor-backup.service       # 立刻手动备份一次
 
 ---
 
-## 3. 环境变量清单
+## 3. 配置文件与变量清单
 
-| 变量 | 默认值 | 说明 |
+运行时只有一个配置文件 `$APP_DIR/cert-monitor.yml`。配置优先级由低到高：
+
+**二进制内置默认值 < `cert-monitor.yml` < `MON_*` 环境变量**
+
+所有名称统一带 `mon` 前缀：YAML 键为小写 `mon_*`，对应环境变量为其大写形式（`mon_port` ↔ `MON_PORT`）。
+systemd 部署时 unit 通过 `Environment=MON_CONFIG_FILE=$APP_DIR/cert-monitor.yml` 指定配置文件；
+直接运行二进制时默认读取当前目录或可执行文件所在目录的 `cert-monitor.yml`（也可用 `MON_CONFIG_FILE` 指定）。
+修改 YAML 后需重启服务才会生效。
+
+| YAML 键 / 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `PORT` | `7071` | 后端监听端口 |
-| `HOST` | `127.0.0.1` | 监听地址；需要内网访问时设为 `0.0.0.0` |
-| `DATA_DIR` | `<仓库>/data` | 数据目录（日志、备份、pid 文件都在这里） |
-| `DB_PATH` | `<DATA_DIR>/cert-monitor.db` | SQLite 数据库文件路径 |
-| `LOG_LEVEL` | `info` | 日志级别（`fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent`），低于该级别的日志不输出 |
-| `BASE_URL` | 空 | 对外可访问的站点根地址，用于通知消息里附带回到面板的链接，例如 `http://127.0.0.1:7071`；留空则不带链接 |
-| `ALLOW_PRIVATE_TARGETS` | `true` | 是否允许检测内网/私网地址；对外开放时应设为 `false` |
-| `CORS_ORIGINS` | 空 | 允许跨域访问的来源白名单，多个用逗号分隔；留空即完全关闭 CORS |
-| `RETENTION_CERTIFICATES_DAYS` | `180` | 证书采集记录保留天数；`0` 或负数表示不清理 |
-| `RETENTION_EVENTS_DAYS` | `90` | 事件记录保留天数；`0` 或负数表示不清理 |
-| `RETENTION_NOTIFICATION_LOGS_DAYS` | `30` | 推送日志保留天数；`0` 或负数表示不清理 |
-| `RETENTION_CLEANUP_INTERVAL_MS` | `21600000`（6 小时） | 历史数据清理的执行间隔（毫秒） |
-| `EMAIL_TIMEOUT_MS` | `15000` | 邮件渠道的连接与收发超时 |
-| `BASE_PATH` | `/` | **构建时**变量：前端资源根路径，挂在子路径下时用（如 `/cert-monitor/`） |
-| `VITE_API_BASE` | `/api` | **构建时**变量：前端调用接口的根路径，子路径部署时可覆盖 |
+| `mon_port` / `MON_PORT` | `7071` | 后端监听端口 |
+| `mon_host` / `MON_HOST` | `127.0.0.1` | 监听地址；需要内网访问时设为 `0.0.0.0` |
+| `mon_data_dir` / `MON_DATA_DIR` | `<配置文件所在目录>/data` | 数据目录（日志、备份、pid 文件都在这里） |
+| `mon_db_path` / `MON_DB_PATH` | `<mon_data_dir>/cert-monitor.db` | SQLite 数据库文件路径 |
+| `mon_log_level` / `MON_LOG_LEVEL` | `info` | 日志级别（`fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent`），低于该级别的日志不输出 |
+| `mon_base_url` / `MON_BASE_URL` | 空 | 对外可访问的站点根地址，用于通知消息里附带回到面板的链接，例如 `http://127.0.0.1:7071`；留空则不带链接 |
+| `mon_allow_private_targets` / `MON_…` | `true` | 是否允许检测内网/私网地址；对外开放时应设为 `false` |
+| `mon_cors_origins` / `MON_…` | 空 | 允许跨域访问的来源白名单，多个用逗号分隔；留空即完全关闭 CORS |
+| `mon_retention_certificates_days` / `MON_…` | `180` | 证书采集记录保留天数；`0` 或负数表示不清理 |
+| `mon_retention_events_days` / `MON_…` | `90` | 事件记录保留天数；`0` 或负数表示不清理 |
+| `mon_retention_notification_logs_days` / `MON_…` | `30` | 推送日志保留天数；`0` 或负数表示不清理 |
+| `mon_retention_cleanup_interval_ms` / `MON_…` | `21600000`（6 小时） | 历史数据清理的执行间隔（毫秒） |
+| `mon_email_timeout_ms` / `MON_…` | `15000` | 邮件渠道的连接与收发超时 |
+| `mon_backup_keep` / `MON_BACKUP_KEEP` | `14` | 备份保留份数（等价于 `--keep`） |
+| `mon_log_keep_days` / `MON_LOG_KEEP_DAYS` | `30` | 日志保留天数（等价于 `--log-keep-days`） |
+| `MON_CONFIG_FILE` | 自动查找 | 显式指定 `cert-monitor.yml` 路径 |
 
-另有脚本专用变量：
+构建前端时另有 `BASE_PATH`（默认 `/`）与 `VITE_API_BASE`（默认 `/api`）两个 Vite 变量，
+仅在构建阶段生效，不属于运行时配置。
 
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `BACKUP_KEEP` | `14` | 备份保留份数（等价于 `--keep`） |
-| `LOG_KEEP_DAYS` | `30` | 日志保留天数（等价于 `--log-keep-days`） |
-
-示例（PowerShell）：
+临时覆盖示例（PowerShell）：
 
 ```powershell
-$env:PORT = '3100'
-$env:HOST = '0.0.0.0'
-$env:BASE_URL = 'http://192.168.1.10:3100'
-$env:RETENTION_EVENTS_DAYS = '180'
+$env:MON_PORT = '3100'
+$env:MON_HOST = '0.0.0.0'
+$env:MON_BASE_URL = 'http://192.168.1.10:3100'
+$env:MON_RETENTION_EVENTS_DAYS = '180'
 npm start
 ```
 
@@ -396,12 +403,12 @@ Get-Content .\data\logs\server-error-2026-12-25.log -Encoding UTF8 -Tail 100
 
 | 表 | 依据字段 | 默认保留 | 环境变量 |
 | --- | --- | --- | --- |
-| `certificates`（证书采集记录） | `fetched_at` | 180 天 | `RETENTION_CERTIFICATES_DAYS` |
-| `events`（事件记录） | `created_at` | 90 天 | `RETENTION_EVENTS_DAYS` |
-| `notification_logs`（推送日志） | `created_at` | 30 天 | `RETENTION_NOTIFICATION_LOGS_DAYS` |
+| `certificates`（证书采集记录） | `fetched_at` | 180 天 | `mon_retention_certificates_days` |
+| `events`（事件记录） | `created_at` | 90 天 | `mon_retention_events_days` |
+| `notification_logs`（推送日志） | `created_at` | 30 天 | `mon_retention_notification_logs_days` |
 
 - 天数设为 **0 或负数** 表示**不清理**该表（永久保留）。
-- 清理间隔：`RETENTION_CLEANUP_INTERVAL_MS`，默认 6 小时（21600000 毫秒）。
+- 清理间隔：`mon_retention_cleanup_interval_ms`，默认 6 小时（21600000 毫秒）。
 - 手动触发一次清理：把间隔调小后重启，或直接执行下面的 SQL：
 
 ```bash
@@ -409,7 +416,7 @@ Get-Content .\data\logs\server-error-2026-12-25.log -Encoding UTF8 -Tail 100
 sqlite3 data/cert-monitor.db "DELETE FROM certificates WHERE fetched_at < datetime('now','-180 days');"
 ```
 
-> 也可以直接用后端自带的清理逻辑：把 `RETENTION_CLEANUP_INTERVAL_MS` 调小后重启，
+> 也可以直接用后端自带的清理逻辑：把 `mon_retention_cleanup_interval_ms` 调小后重启，
 > 或在服务已停止时用 `sqlite3` 命令执行上面的 SQL。
 
 ---
@@ -437,17 +444,18 @@ curl http://127.0.0.1:7071/api/health
 
 | 现象 | 排查步骤 |
 | --- | --- |
-| **端口被占用**（启动报 `address already in use`） | `Get-NetTCPConnection -LocalPort 7071 -State Listen` 查出占用进程；改 `PORT` 环境变量，或结束旧进程。守护脚本会反复重启失败的进程，先 `-Stop` 再处理。 |
+| **端口被占用**（启动报 `address already in use`） | `Get-NetTCPConnection -LocalPort 7071 -State Listen` 查出占用进程；改 `cert-monitor.yml` 的 `mon_port`（或 `MON_PORT`），或结束旧进程。守护脚本会反复重启失败的进程，先 `-Stop` 再处理。 |
 | **前端 404**（`/` 打不开，接口正常） | 99% 是没构建前端：确认 `web/dist/index.html` 存在；不存在则执行 `npm run build` 后重启。静态路由只在启动时注册一次，后构建前端需要重启服务。 |
-| **数据库打不开 / 无写权限** | 检查 `DATA_DIR`、`DB_PATH` 指向的目录是否存在且当前账户可写；Windows 上确认数据目录未被杀毒软件锁定。首次运行会自动建库。 |
-| **证书检测全部失败（unreachable）** | 检查目标端口是否可达（`Test-NetConnection example.com -Port 443`）；容器/虚拟机内 `ALLOW_PRIVATE_TARGETS` 是否需要调整；代理环境下 TLS 握手会被拦截；查看 `data/logs/server-error-*.log` 里的具体错误。 |
+| **数据库打不开 / 无写权限** | 检查 `mon_data_dir`、`mon_db_path` 指向的目录是否存在且当前账户可写；Windows 上确认数据目录未被杀毒软件锁定。首次运行会自动建库。 |
+| **证书检测全部失败（unreachable）** | 检查目标端口是否可达（`Test-NetConnection example.com -Port 443`）；容器/虚拟机内 `mon_allow_private_targets` 是否需要调整；代理环境下 TLS 握手会被拦截；查看 `data/logs/server-error-*.log` 里的具体错误。 |
 | **检测到证书但状态异常** | 确认域名与证书匹配（`hostname_matches`）、证书链是否受信；自签名证书会被判为不可信，属于预期行为。 |
 | **通知没发出去** | 在「通知渠道」里用「测试发送」按钮验证；查看 `notification_logs` 表里的 `status`/`error` 字段；Webhook 地址需要外网可达。 |
 | **磁盘占用持续增长** | 确认保留策略生效（`RETENTION_*` 未被设成 0）；确认日志在按天切分（用守护脚本启动）；必要时手动执行备份脚本并清理 `data/logs/`。 |
 | **服务进程莫名退出** | 看 `data/logs/server-YYYY-MM-DD.log` 末尾；守护脚本会自动重启（首次间隔 10 秒，之后递增）。频繁重启说明有崩溃，请看 `server-error-*.log`。 |
 | **备份不完整 / 恢复后数据缺失** | 备份必须用 `VACUUM INTO`（脚本已封装），不要手工复制 `.db`；恢复前必须停服，并删除残留的 `-wal`/`-shm` 文件。 |
 | **守护脚本报「未找到前端构建产物」** | 先在项目根目录执行 `npm run build`（会同时编译后端二进制），再启动。 |
-| **日志太吵** | 把 `LOG_LEVEL` 设成 `warn` 或 `error`。每条 HTTP 请求会记一行 info，Prometheus 抓 `/metrics` 也会被记下来。 |
+| **日志太吵** | 把 `mon_log_level` 设成 `warn` 或 `error`。每条 HTTP 请求会记一行 info，Prometheus 抓 `/metrics` 也会被记下来。 |
+| **改了配置没生效** | 启动日志第一行会打印实际加载的配置文件路径；确认改的是该文件，且改完执行了 `systemctl restart cert-monitor.service`（配置不会热加载）。`MON_*` 环境变量优先级高于 YAML。 |
 
 ---
 
@@ -458,9 +466,9 @@ curl http://127.0.0.1:7071/api/health
 换成桩，然后检查：
 
 - 所有保留 shell 脚本的语法
-- `install-systemd.sh --with-timer` 在应用目录生成的 unit 内容（工作目录、env 文件路径、
-  可写目录、服务账户、`ExecStart` 路径）与 `systemctl link` / `enable` 调用顺序
-- Release 包 `install-service.sh` 与两个卸载脚本的行为（unit/env 保留在应用目录内）
+- `install-systemd.sh --with-timer` 在应用目录生成的 unit 与 `cert-monitor.yml`
+  （`MON_CONFIG_FILE` 路径、可写目录、服务账户、`ExecStart` 路径）与 `systemctl link` / `enable` 调用顺序
+- Release 包 `install-service.sh` 与两个卸载脚本的行为（单架构二进制、unit 与 YAML 配置保留在应用目录内）
 - 部署脚本不包含 `curl` / `wget` / 包管理器 / `npm` 等自动下载与安装动作，
   也不包含 `crontab` 或 `/etc` 下的配置文件路径
 
