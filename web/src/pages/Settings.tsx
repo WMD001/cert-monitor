@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { buildChannelConfig, emptyForm, formForType, type ChannelForm } from '../channelForm.js';
+import { ChannelImportModal } from '../components/ChannelImportModal.js';
+import { JsonExportDrawer } from '../components/JsonExportDrawer.js';
 import { Modal } from '../components/Modal.js';
 import { WECOM_DEFAULT_TEMPLATE, WECOM_PLACEHOLDERS } from '../constants.js';
+import { exportFileName, formatExport } from '../exporters.js';
 import { useAsync } from '../hooks.js';
 import type { Severity } from '../types.js';
 import { formatDateTime } from '../utils.js';
@@ -24,6 +27,12 @@ export default function Settings(): React.JSX.Element {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [includeSecrets, setIncludeSecrets] = useState(false);
+  const [exportJson, setExportJson] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportLoading, setExportLoading] = useState(false);
 
   const channels = data?.items ?? [];
 
@@ -31,6 +40,37 @@ export default function Settings(): React.JSX.Element {
   useEffect(() => {
     setTestResult(null);
   }, [form]);
+
+  /**
+   * 打开导出抽屉后按需拉取导出内容。
+   *
+   * 含密钥与不含密钥是两份不同的文件，所以切换开关要重新拉一次。
+   * 这里刻意用 includeSecrets 单独控制：默认不吐密钥，
+   * 免得随手点一下「导出」就把 SMTP 密码和机器人 key 落到磁盘上。
+   */
+  useEffect(() => {
+    if (!exportOpen) return;
+    let cancelled = false;
+    setExportLoading(true);
+    setExportError(null);
+    api
+      .exportChannels(includeSecrets)
+      .then((payload) => {
+        if (cancelled) return;
+        setExportJson(formatExport(payload));
+      })
+      .catch((cause: unknown) => {
+        if (cancelled) return;
+        setExportJson(null);
+        setExportError(cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => {
+        if (!cancelled) setExportLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [exportOpen, includeSecrets]);
 
   /**
    * 按渠道类型整理出要提交的配置对象。
@@ -133,6 +173,12 @@ export default function Settings(): React.JSX.Element {
         <div className="page-actions">
           <button type="button" className="btn" onClick={reload}>
             刷新
+          </button>
+          <button type="button" className="btn" onClick={() => setImportOpen(true)}>
+            导入
+          </button>
+          <button type="button" className="btn" onClick={() => setExportOpen(true)}>
+            导出
           </button>
           <button
             type="button"
@@ -524,6 +570,52 @@ export default function Settings(): React.JSX.Element {
             <label htmlFor="c-enabled">启用该渠道</label>
           </div>
         </Modal>
+      ) : null}
+
+      {importOpen ? (
+        <ChannelImportModal
+          onClose={() => setImportOpen(false)}
+          onImported={(message) => {
+            setActionMessage(message);
+            reload();
+          }}
+        />
+      ) : null}
+
+      {exportOpen ? (
+        <JsonExportDrawer
+          title="导出通知渠道"
+          subtitle={`共 ${channels.length} 个渠道`}
+          json={exportJson}
+          fileName={exportFileName('channels')}
+          loading={exportLoading}
+          error={exportError}
+          extra={
+            <>
+              <div className="checkbox-row">
+                <input
+                  id="c-export-secrets"
+                  type="checkbox"
+                  checked={includeSecrets}
+                  onChange={(event) => setIncludeSecrets(event.target.checked)}
+                />
+                <label htmlFor="c-export-secrets">
+                  包含敏感字段（SMTP 密码 / 签名密钥 / 机器人 key）
+                </label>
+              </div>
+              {includeSecrets ? (
+                <div className="alert warning" style={{ marginBottom: 0 }}>
+                  导出文件里含真实密钥，别随手发到群里或提交进代码仓库。
+                </div>
+              ) : (
+                <div className="alert info" style={{ marginBottom: 0 }}>
+                  脱敏版不含密码与密钥，导回去后这些字段会是空的。换机迁移请勾选上面的开关。
+                </div>
+              )}
+            </>
+          }
+          onClose={() => setExportOpen(false)}
+        />
       ) : null}
     </>
   );

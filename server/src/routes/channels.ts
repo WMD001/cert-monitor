@@ -56,8 +56,76 @@ const channelTestBody = z.object({
   config: z.record(z.string(), z.unknown()),
 });
 
-/** 返回给前端时隐藏密码、签名密钥、机器人 key 等敏感字段 */
+/** 构造带 HTTP 状态码的错误，由 app 的错误处理器转成 JSON 响应 */
+function httpError(message: string, statusCode: number): Error {
+  const error = new Error(message) as Error & { statusCode: number };
+  error.statusCode = statusCode;
+  return error;
+}
+
+/** 导出文件里的信封格式版本 */
+export const EXPORT_VERSION = 1;
+
+/** 渠道导出信封的类型标识 */
+export const CHANNEL_EXPORT_KIND = 'cert-monitor/channels';
+
+/** 敏感字段：密码、签名密钥、机器人 key */
 const SECRET_FIELDS = ['pass', 'secret', 'key'];
+
+/**
+ * 导入请求体。
+ *
+ * mode=merge：同名覆盖、不同名新增；mode=replace：先清空现有渠道再全部写入。
+ */
+const channelImportBody = z.object({
+  channels: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(120),
+        type: z.enum(['email', 'webhook', 'wecom']),
+        config: z.record(z.string(), z.unknown()),
+        enabled: z.boolean().default(true),
+        min_severity: z.enum(['info', 'warning', 'critical']).default('info'),
+      }),
+    )
+    .min(1)
+    .max(200),
+  mode: z.enum(['merge', 'replace']).default('merge'),
+});
+
+/** 解析库里存的配置 JSON，坏了就当空对象 */
+function parseConfig(config: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(config);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // 库里存的不是合法 JSON，按空配置处理
+  }
+  return {};
+}
+
+/**
+ * 生成导出用的配置。
+ *
+ * 默认**剔除**敏感字段（而不是替换成 ***）：
+ * 脱敏占位符一旦被原样导回去，导入时无法区分它是占位符还是真密钥，
+ * 只能整个拒绝。直接不写这个字段，导入时按「缺少密钥」报错，语义更清楚。
+ */
+export function buildExportConfig(
+  raw: string,
+  includeSecrets: boolean,
+): Record<string, unknown> {
+  const config = parseConfig(raw);
+  if (includeSecrets) return config;
+
+  const safe: Record<string, unknown> = { ...config };
+  for (const field of SECRET_FIELDS) {
+    delete safe[field];
+  }
+  return safe;
+}
 
 function sanitize(config: string): unknown {
   let parsed: unknown;
@@ -160,6 +228,106 @@ export async function registerChannelRoutes(app: FastifyInstance, db: Db): Promi
       config: sanitize(channel.config),
     }));
     return { items };
+  });
+
+  /**
+   * 导出渠道配置。
+   *
+   * 默认剔除敏感字段（密码 / 签名密钥 / 机器人 key），适合留档与分享；
+   * includeSecrets=true 时带上真实密钥，用于换机迁移。
+   *
+   * 这个端点没有鉴权（项目定位是内网自用），所以默认不吐密钥——
+   * 需要密钥时必须显式加参数，且调用方自己负责把导出文件保护好。
+   */
+  app.get('/api/channels/export', async (request) => {
+    const query = request.query as { includeSecrets?: string };
+    const includeSecrets = query.includeSecrets === 'true' || query.includeSecrets === '1';
+
+    return {
+      kind: CHANNEL_EXPORT_KIND,
+      version: EXPORT_VERSION,
+      exportedAt: new Date().toISOString(),
+      channels: listChannels(db).map((channel) => ({
+        name: channel.name,
+        type: channel.type,
+        config: buildExportConfig(channel.config, includeSecrets),
+        enabled: channel.enabled === 1,
+        min_severity: channel.min_severity,
+      })),
+    };
+  });
+
+  /**
+   * 导入渠道配置。
+   *
+   * 所有条目先全部校验通过再落库，避免导入一半失败留下半截数据。
+   * mode=merge 时同名覆盖、不同名新增；mode=replace 时先清空再全部写入。
+   */
+  app.post('/api/channels/import', async (request) => {
+    const body = parseBody(channelImportBody, request.body);
+
+    body.channels.forEach((item, index) => {
+      const position = index + 1;
+      for (const field of SECRET_FIELDS) {
+        if (item.config[field] === '***') {
+          throw httpError(
+            `第 ${position} 条「${item.name}」的 ${field} 是脱敏占位符 ***，无法导入；` +
+              '请在导出时勾选「包含敏感字段」重新导出',
+            400,
+          );
+        }
+      }
+      try {
+        assertConfigByType(item.type, item.config);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw httpError(`第 ${position} 条「${item.name}」配置不合法：${detail}`, 400);
+      }
+    });
+
+    const existing = listChannels(db);
+    const byName = new Map(existing.map((channel) => [channel.name, channel]));
+
+    let created = 0;
+    let updated = 0;
+    let removed = 0;
+
+    if (body.mode === 'replace') {
+      for (const channel of existing) {
+        if (deleteChannel(db, channel.id)) removed += 1;
+      }
+    }
+
+    for (const item of body.channels) {
+      const target = body.mode === 'replace' ? undefined : byName.get(item.name);
+      if (target) {
+        updateChannel(db, target.id, {
+          name: item.name,
+          type: item.type,
+          config: JSON.stringify(item.config),
+          enabled: item.enabled ? 1 : 0,
+          min_severity: item.min_severity,
+        });
+        updated += 1;
+      } else {
+        insertChannel(db, {
+          name: item.name,
+          type: item.type,
+          config: JSON.stringify(item.config),
+          enabled: item.enabled ? 1 : 0,
+          min_severity: item.min_severity,
+        });
+        created += 1;
+      }
+    }
+
+    return {
+      ok: true,
+      created,
+      updated,
+      removed,
+      total: body.channels.length,
+    };
   });
 
   app.post('/api/channels', async (request, reply) => {

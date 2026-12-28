@@ -6,6 +6,7 @@ import type {
   EventRecord,
   Monitor,
 } from './types.js';
+import type { ChannelsExport, ChannelImportItem, ChannelImportMode } from './exporters.js';
 
 /**
  * 接口根路径。
@@ -122,6 +123,28 @@ export const api = {
   ackEvent: (id: number) => request<{ ok: boolean }>(`/events/${id}/ack`, { method: 'POST' }),
 
   listChannels: () => request<{ items: Channel[] }>('/channels'),
+  /**
+   * 导出渠道配置。
+   *
+   * includeSecrets=true 时带上真实密钥（换机迁移用），
+   * 默认剔除密码 / 签名密钥 / 机器人 key。
+   */
+  exportChannels: (includeSecrets = false) =>
+    request<ChannelsExport>(
+      includeSecrets ? '/channels/export?includeSecrets=true' : '/channels/export',
+    ),
+  /** 导入渠道配置：mode=merge 同名覆盖，mode=replace 先清空再写入 */
+  importChannels: (payload: { channels: ChannelImportItem[]; mode: ChannelImportMode }) =>
+    request<{
+      ok: boolean;
+      created: number;
+      updated: number;
+      removed: number;
+      total: number;
+    }>('/channels/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   createChannel: (body: {
     name: string;
     type: 'email' | 'webhook' | 'wecom';

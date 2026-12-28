@@ -84,3 +84,61 @@ export function formatFrequency(minutes: number): string {
   if (minutes % 60 === 0) return `${minutes / 60} 小时`;
   return `${minutes} 分钟`;
 }
+
+/**
+ * 复制文本到剪贴板，返回是否成功。
+ *
+ * navigator.clipboard 只在安全上下文（https 或 localhost）里可用。
+ * 用内网 IP 以 http 访问面板时拿不到这个 API，必须留一条退路，
+ * 否则「复制」按钮会在用户最需要它的时候毫无反应。
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 权限被拒或不在安全上下文，继续走兜底方案
+  }
+
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-1000px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 触发浏览器下载一段文本内容。
+ *
+ * 用 Blob + objectURL，避免把内容拼到 a[href] 上——那会让超长 JSON
+ * 撑爆地址栏长度限制，而且内容会出现在浏览器历史里。
+ */
+export function downloadTextFile(
+  fileName: string,
+  content: string,
+  mimeType = 'application/json',
+): void {
+  const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  // 立刻 revoke 有些浏览器会来不及取数据，延后释放
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

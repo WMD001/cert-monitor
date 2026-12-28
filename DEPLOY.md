@@ -452,3 +452,35 @@ GITHUB_TOKEN=<token> bash tests/linux-install-test.sh
 KEEP_SANDBOX=1 bash tests/linux-install-test.sh
 ```
 
+---
+
+## 10. 配置导入导出
+
+面板上「监控目标」和「通知设置」都有导出入口，导出的是 JSON，格式说明见 README。
+
+对应的接口：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/channels/export` | 导出渠道配置。**默认剔除**密码、签名密钥、机器人 key |
+| GET | `/api/channels/export?includeSecrets=true` | 同上，但带真实密钥，用于换机迁移 |
+| POST | `/api/channels/import` | 导入渠道配置。请求体 `{ channels: [...], mode: "merge" \| "replace" }` |
+
+### 安全提醒
+
+**这两个接口都没有鉴权**（本项目定位是本机 / 内网自用，没做登录）。因此：
+
+- `GET /api/channels` 列表接口返回的配置里，敏感字段一直是 `***`；
+- 但 `GET /api/channels/export?includeSecrets=true` **会返回真实密钥**。
+
+也就是说，只要能访问到这个端口，就能把 SMTP 密码和机器人 key 全部取走。
+所以：
+
+- 不要把服务监听地址改成 `0.0.0.0` 后直接暴露到公网；
+- 内网共享时用防火墙限制来源 IP；
+- 含密钥的导出文件用完及时删掉，别提交进代码仓库。
+
+`mode=replace` 会先清空现有渠道再写入，属于不可逆操作，界面上有二次确认。
+导入是**原子**的：任何一条不合法，整份文件都不会写入，错误信息会指出是第几条、为什么。
+
+

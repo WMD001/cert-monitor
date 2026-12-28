@@ -2,8 +2,10 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, type MonitorPayload } from '../api.js';
 import { BulkImportModal } from '../components/BulkImportModal.js';
+import { JsonExportDrawer } from '../components/JsonExportDrawer.js';
 import { Modal } from '../components/Modal.js';
 import { StatusBadge } from '../components/StatusBadge.js';
+import { buildMonitorsExport, exportFileName, formatExport } from '../exporters.js';
 import { useAsync } from '../hooks.js';
 import { STATUS_LABELS, type Monitor, type MonitorStatus } from '../types.js';
 import { formatDateTime, formatFrequency, relativeTime } from '../utils.js';
@@ -51,6 +53,8 @@ export default function Monitors(): React.JSX.Element {
   const [statusFilter, setStatusFilter] = useState<'all' | MonitorStatus>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportJson, setExportJson] = useState<string | null>(null);
   const [editing, setEditing] = useState<Monitor | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
   const [formError, setFormError] = useState<string | null>(null);
@@ -93,6 +97,17 @@ export default function Monitors(): React.JSX.Element {
     });
     setFormError(null);
     setModalOpen(true);
+  };
+
+  /**
+   * 打开导出抽屉。
+   *
+   * 导出内容在打开的瞬间生成，这样信封里的 exportedAt 就是这次导出的时间，
+   * 而不是最后一次数据变更的时间。
+   */
+  const openExport = (): void => {
+    setExportJson(formatExport(buildMonitorsExport(monitors)));
+    setExportOpen(true);
   };
 
   const submit = async (): Promise<void> => {
@@ -186,6 +201,9 @@ export default function Monitors(): React.JSX.Element {
         <div className="page-actions">
           <button type="button" className="btn" onClick={reload}>
             刷新
+          </button>
+          <button type="button" className="btn" onClick={openExport}>
+            导出
           </button>
           <button type="button" className="btn" onClick={() => setBulkOpen(true)}>
             批量导入
@@ -453,6 +471,16 @@ export default function Monitors(): React.JSX.Element {
         <BulkImportModal
           onClose={() => setBulkOpen(false)}
           onImported={reload}
+        />
+      ) : null}
+
+      {exportOpen ? (
+        <JsonExportDrawer
+          title="导出监控目标"
+          subtitle={`共 ${monitors.length} 个目标，只包含配置项，不含检测结果`}
+          json={exportJson}
+          fileName={exportFileName('monitors')}
+          onClose={() => setExportOpen(false)}
         />
       ) : null}
     </>

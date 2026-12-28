@@ -310,3 +310,297 @@ test('PATCH 渠道时只改名字不会动到配置', async () => {
     db.close();
   }
 });
+
+/* --------------------------------- 导出 / 导入 --------------------------------- */
+
+function seedChannels(db: Db): void {
+  insertChannel(db, {
+    name: '运维邮箱',
+    type: 'email',
+    config: JSON.stringify({
+      host: 'smtp.example.com',
+      port: 465,
+      secure: true,
+      from: 'cert@example.com',
+      to: ['ops@example.com'],
+      pass: 'SMTP_PASSWORD',
+    }),
+    enabled: 1,
+    min_severity: 'warning',
+  });
+  insertChannel(db, {
+    name: '群机器人',
+    type: 'wecom',
+    config: JSON.stringify({ key: 'REAL_KEY_123', msgtype: 'markdown' }),
+    enabled: 0,
+    min_severity: 'critical',
+  });
+}
+
+test('GET /api/channels/export 默认剔除敏感字段', async () => {
+  const db = createDb();
+  seedChannels(db);
+  const app = await buildApp(db);
+  await app.ready();
+
+  try {
+    const response = await app.inject({ method: 'GET', url: '/api/channels/export' });
+    assert.equal(response.statusCode, 200);
+
+    const payload = response.json();
+    assert.equal(payload.kind, 'cert-monitor/channels');
+    assert.equal(payload.version, 1);
+    assert.ok(typeof payload.exportedAt === 'string');
+    assert.equal(payload.channels.length, 2);
+
+    const email = payload.channels.find((c: { name: string }) => c.name === '运维邮箱');
+    const wecom = payload.channels.find((c: { name: string }) => c.name === '群机器人');
+
+    // 非敏感字段照常导出
+    assert.equal(email.config.host, 'smtp.example.com');
+    assert.deepEqual(email.config.to, ['ops@example.com']);
+    assert.equal(email.enabled, true);
+    assert.equal(email.min_severity, 'warning');
+
+    // 敏感字段必须整个消失，而不是变成 ***
+    assert.equal('pass' in email.config, false);
+    assert.equal('key' in wecom.config, false);
+    assert.equal(wecom.config.msgtype, 'markdown');
+    assert.equal(wecom.enabled, false);
+  } finally {
+    await app.close();
+    db.close();
+  }
+});
+
+test('GET /api/channels/export?includeSecrets=true 带出真实密钥', async () => {
+  const db = createDb();
+  seedChannels(db);
+  const app = await buildApp(db);
+  await app.ready();
+
+  try {
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/channels/export?includeSecrets=true',
+    });
+    assert.equal(response.statusCode, 200);
+
+    const payload = response.json();
+    const email = payload.channels.find((c: { name: string }) => c.name === '运维邮箱');
+    const wecom = payload.channels.find((c: { name: string }) => c.name === '群机器人');
+    assert.equal(email.config.pass, 'SMTP_PASSWORD');
+    assert.equal(wecom.config.key, 'REAL_KEY_123');
+  } finally {
+    await app.close();
+    db.close();
+  }
+});
+
+test('POST /api/channels/import 合并模式：同名覆盖、不同名新增', async () => {
+  const db = createDb();
+  seedChannels(db);
+  const app = await buildApp(db);
+  await app.ready();
+
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/channels/import',
+      payload: {
+        mode: 'merge',
+        channels: [
+          {
+            name: '运维邮箱',
+            type: 'email',
+            config: {
+              host: 'smtp.new.example.com',
+              port: 465,
+              secure: true,
+              from: 'cert@example.com',
+              to: ['ops@example.com'],
+              pass: 'NEW_PASSWORD',
+            },
+            enabled: true,
+            min_severity: 'info',
+          },
+          {
+            name: '新的 Webhook',
+            type: 'webhook',
+            config: { url: 'https://example.com/hook', method: 'POST' },
+            enabled: true,
+            min_severity: 'warning',
+          },
+        ],
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().created, 1);
+    assert.equal(response.json().updated, 1);
+    assert.equal(response.json().removed, 0);
+
+    const all = db.all<{ name: string; config: string; min_severity: string }>(
+      'SELECT name, config, min_severity FROM channels',
+    );
+    assert.equal(all.length, 3);
+
+    const email = all.find((c) => c.name === '运维邮箱')!;
+    const config = JSON.parse(email.config) as Record<string, unknown>;
+    assert.equal(config.host, 'smtp.new.example.com');
+    assert.equal(config.pass, 'NEW_PASSWORD');
+    assert.equal(email.min_severity, 'info');
+  } finally {
+    await app.close();
+    db.close();
+  }
+});
+
+test('POST /api/channels/import 覆盖模式：先清空再写入', async () => {
+  const db = createDb();
+  seedChannels(db);
+  const app = await buildApp(db);
+  await app.ready();
+
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/channels/import',
+      payload: {
+        mode: 'replace',
+        channels: [
+          {
+            name: '只剩这一个',
+            type: 'webhook',
+            config: { url: 'https://example.com/hook', method: 'PUT' },
+            enabled: true,
+            min_severity: 'info',
+          },
+        ],
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().created, 1);
+    assert.equal(response.json().removed, 2);
+
+    const all = db.all<{ name: string }>('SELECT name FROM channels');
+    assert.equal(all.length, 1);
+    assert.equal(all[0]!.name, '只剩这一个');
+  } finally {
+    await app.close();
+    db.close();
+  }
+});
+
+test('POST /api/channels/import 遇到脱敏占位符直接拒绝', async () => {
+  const db = createDb();
+  const app = await buildApp(db);
+  await app.ready();
+
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/channels/import',
+      payload: {
+        channels: [
+          {
+            name: '群机器人',
+            type: 'wecom',
+            config: { key: '***', msgtype: 'markdown' },
+            enabled: true,
+            min_severity: 'info',
+          },
+        ],
+      },
+    });
+
+    assert.equal(response.statusCode, 400);
+    assert.match(response.json().error, /脱敏占位符/);
+    assert.equal(db.all('SELECT * FROM channels').length, 0);
+  } finally {
+    await app.close();
+    db.close();
+  }
+});
+
+test('POST /api/channels/import 任一条不合法就整体不落库', async () => {
+  const db = createDb();
+  seedChannels(db);
+  const app = await buildApp(db);
+  await app.ready();
+
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/channels/import',
+      payload: {
+        channels: [
+          {
+            name: '合法的一条',
+            type: 'webhook',
+            config: { url: 'https://example.com/hook', method: 'POST' },
+            enabled: true,
+            min_severity: 'info',
+          },
+          {
+            name: '不合法的一条',
+            type: 'email',
+            config: { host: '', from: '', to: [] },
+            enabled: true,
+            min_severity: 'info',
+          },
+        ],
+      },
+    });
+
+    assert.equal(response.statusCode, 400);
+    assert.match(response.json().error, /第 2 条/);
+
+    // 原子性：第一条也不能被写进去
+    const all = db.all<{ name: string }>('SELECT name FROM channels');
+    assert.equal(all.length, 2);
+    assert.equal(
+      all.some((c) => c.name === '合法的一条'),
+      false,
+    );
+  } finally {
+    await app.close();
+    db.close();
+  }
+});
+
+test('导出的内容能原样导入回去（往返一致）', async () => {
+  const db = createDb();
+  seedChannels(db);
+  const app = await buildApp(db);
+  await app.ready();
+
+  try {
+    const exported = await app.inject({
+      method: 'GET',
+      url: '/api/channels/export?includeSecrets=true',
+    });
+    const payload = exported.json();
+
+    const imported = await app.inject({
+      method: 'POST',
+      url: '/api/channels/import',
+      payload: { mode: 'merge', channels: payload.channels },
+    });
+
+    assert.equal(imported.statusCode, 200);
+    assert.equal(imported.json().updated, 2);
+    assert.equal(imported.json().created, 0);
+
+    const stored = db.all<{ name: string; config: string }>('SELECT name, config FROM channels');
+    assert.equal(stored.length, 2);
+
+    const wecom = stored.find((c) => c.name === '群机器人')!;
+    const config = JSON.parse(wecom.config) as Record<string, unknown>;
+    assert.equal(config.key, 'REAL_KEY_123');
+  } finally {
+    await app.close();
+    db.close();
+  }
+});
