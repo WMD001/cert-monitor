@@ -49,7 +49,7 @@ Test-Path .\web\dist\index.html           # 应为 True
 npm run dev
 ```
 
-- 后端：`go run ./cmd/cert-monitor`，默认 http://127.0.0.1:3000
+- 后端：`go run ./cmd/cert-monitor`，默认 http://127.0.0.1:7071
 - 前端：Vite 开发服务器（默认 http://127.0.0.1:5173），接口反向代理到后端
 
 ### 2.2 生产模式（单进程）
@@ -60,7 +60,7 @@ npm start
 ```
 
 等价于 `node scripts/run-server.mjs`（守护脚本）拉起 `server/bin/cert-monitor`。
-后端同时提供 API 与前端静态资源，访问 http://127.0.0.1:3000 即可。
+后端同时提供 API 与前端静态资源，访问 http://127.0.0.1:7071 即可。
 
 > 想跳过 Node 守护脚本直接跑二进制也可以：
 > `.\server\bin\cert-monitor.exe`（Linux 上是 `./server/bin/cert-monitor`）。
@@ -218,8 +218,8 @@ systemctl start cert-monitor-backup.service       # 立刻手动备份一次
   升级后如果新加了要写盘的目录，记得同步改 unit 里的 `ReadWritePaths=`。
 - **不要用 root 跑**：unit 里固定用 `certmon` 账户。手动 `npm start` 时也建议用普通账户。
 - **防火墙**：只在本机访问不用管；要给内网同事用，按需放行端口
-  （`sudo firewall-cmd --add-port=3000/tcp --permanent && sudo firewall-cmd --reload`，
-  Debian/Ubuntu 用 `sudo ufw allow 3000/tcp`）。
+  （`sudo firewall-cmd --add-port=7071/tcp --permanent && sudo firewall-cmd --reload`，
+  Debian/Ubuntu 用 `sudo ufw allow 7071/tcp`）。
 - **SELinux**（RHEL/CentOS/Fedora）：若日志里出现权限拒绝，
   `sudo semanage fcontext -a -t var_lib_t '/opt/cert-monitor/data(/.*)?' && sudo restorecon -Rv /opt/cert-monitor/data`。
 - **备份**：`--with-timer` 装的定时任务等价于每天凌晨 3 点执行
@@ -232,12 +232,12 @@ systemctl start cert-monitor-backup.service       # 立刻手动备份一次
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `PORT` | `3000` | 后端监听端口 |
+| `PORT` | `7071` | 后端监听端口 |
 | `HOST` | `127.0.0.1` | 监听地址；需要内网访问时设为 `0.0.0.0` |
 | `DATA_DIR` | `<仓库>/data` | 数据目录（日志、备份、pid 文件都在这里） |
 | `DB_PATH` | `<DATA_DIR>/cert-monitor.db` | SQLite 数据库文件路径 |
 | `LOG_LEVEL` | `info` | 日志级别（`fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent`），语义与原 pino 版本一致。低于该级别的日志不输出 |
-| `BASE_URL` | 空 | 对外可访问的站点根地址，用于通知消息里附带回到面板的链接，例如 `http://127.0.0.1:3000`；留空则不带链接 |
+| `BASE_URL` | 空 | 对外可访问的站点根地址，用于通知消息里附带回到面板的链接，例如 `http://127.0.0.1:7071`；留空则不带链接 |
 | `ALLOW_PRIVATE_TARGETS` | `true` | 是否允许检测内网/私网地址；对外开放时应设为 `false` |
 | `CORS_ORIGINS` | 空 | 允许跨域访问的来源白名单，多个用逗号分隔；留空即完全关闭 CORS |
 | `RETENTION_CERTIFICATES_DAYS` | `180` | 证书采集记录保留天数；`0` 或负数表示不清理 |
@@ -329,7 +329,7 @@ data/backups/cert-monitor-20261225-151834.db   53 KB   完整性 ok
 # 1) 停服（二选一）
 .\scripts\run-server.ps1 -Stop
 # 或直接结束占用端口的进程
-Get-NetTCPConnection -LocalPort 3000 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
+Get-NetTCPConnection -LocalPort 7071 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
 
 # 2) 备份当前库（保险起见，可选）
 .\scripts\backup.ps1 -Out D:\backup\before-restore.db
@@ -421,7 +421,7 @@ sqlite3 data/cert-monitor.db "DELETE FROM certificates WHERE fetched_at < dateti
 ## 7. 健康探针
 
 ```bash
-curl http://127.0.0.1:3000/api/health
+curl http://127.0.0.1:7071/api/health
 ```
 
 返回示例：
@@ -432,8 +432,8 @@ curl http://127.0.0.1:3000/api/health
 
 - `ok: true` 表示服务存活**且数据库可用**，可直接用作存活/就绪探针。
 - 数据库异常时返回 **HTTP 503** 且 `ok: false`、`database: "error"`，带上 `detail` 说明原因。
-- PowerShell：`Invoke-RestMethod http://127.0.0.1:3000/api/health`
-- 监控告警示例：`if ((Invoke-WebRequest http://127.0.0.1:3000/api/health -UseBasicParsing).StatusCode -ne 200) { alert }`
+- PowerShell：`Invoke-RestMethod http://127.0.0.1:7071/api/health`
+- 监控告警示例：`if ((Invoke-WebRequest http://127.0.0.1:7071/api/health -UseBasicParsing).StatusCode -ne 200) { alert }`
 
 ---
 
@@ -441,7 +441,7 @@ curl http://127.0.0.1:3000/api/health
 
 | 现象 | 排查步骤 |
 | --- | --- |
-| **端口被占用**（启动报 `address already in use`） | `Get-NetTCPConnection -LocalPort 3000 -State Listen` 查出占用进程；改 `PORT` 环境变量，或结束旧进程。守护脚本会反复重启失败的进程，先 `-Stop` 再处理。 |
+| **端口被占用**（启动报 `address already in use`） | `Get-NetTCPConnection -LocalPort 7071 -State Listen` 查出占用进程；改 `PORT` 环境变量，或结束旧进程。守护脚本会反复重启失败的进程，先 `-Stop` 再处理。 |
 | **前端 404**（`/` 打不开，接口正常） | 99% 是没构建前端：确认 `web/dist/index.html` 存在；不存在则执行 `npm run build` 后重启。静态路由只在启动时注册一次，后构建前端需要重启服务。 |
 | **数据库打不开 / 无写权限** | 检查 `DATA_DIR`、`DB_PATH` 指向的目录是否存在且当前账户可写；Windows 上确认数据目录未被杀毒软件锁定。首次运行会自动建库。 |
 | **证书检测全部失败（unreachable）** | 检查目标端口是否可达（`Test-NetConnection example.com -Port 443`）；容器/虚拟机内 `ALLOW_PRIVATE_TARGETS` 是否需要调整；代理环境下 TLS 握手会被拦截；查看 `data/logs/server-error-*.log` 里的具体错误。 |

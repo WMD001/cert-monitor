@@ -34,6 +34,7 @@ function makeMonitor(overrides: Partial<Monitor> = {}): Monitor {
     last_error: null,
     created_at: '2026-12-01T00:00:00.000Z',
     updated_at: '2026-12-01T00:00:00.000Z',
+    manual_expires_at: null,
     ...overrides,
   };
 }
@@ -51,6 +52,8 @@ test('监控目标导出只保留配置项，不带运行期状态', () => {
     port: 443,
     sni: null,
     resolve_ip: null,
+    check_type: 'tls',
+    manual_expires_at: null,
     frequency_minutes: 1440,
     threshold_days: null,
     enabled: true,
@@ -65,6 +68,17 @@ test('监控目标导出只保留配置项，不带运行期状态', () => {
   assert.equal(raw.includes('fingerprint256'), false);
   assert.equal(raw.includes('days_remaining'), false);
   assert.equal(raw.includes('current_status'), false);
+});
+
+test('手动到期监控导出时保留到期日期与类型', () => {
+  const items = toMonitorExportItems([
+    makeMonitor({
+      check_type: 'manual',
+      manual_expires_at: '2027-03-01T00:00:00.000Z',
+    }),
+  ]);
+  assert.equal(items[0]!.check_type, 'manual');
+  assert.equal(items[0]!.manual_expires_at, '2027-03-01T00:00:00.000Z');
 });
 
 test('监控目标导出信封结构正确且可回读', () => {

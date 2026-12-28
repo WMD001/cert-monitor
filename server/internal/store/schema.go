@@ -108,6 +108,8 @@ var Migrations = []string{
 	`ALTER TABLE monitors ADD COLUMN current_tier INTEGER;`,
 	// 保存完整证书链信息（主体/颁发者序列），供详情页可视化展示
 	`ALTER TABLE certificates ADD COLUMN chain TEXT;`,
+	// 手动到期提醒（check_type = manual）的到期时间，与证书探测结果解耦
+	`ALTER TABLE monitors ADD COLUMN manual_expires_at TEXT;`,
 }
 
 // Migrate 按序执行迁移，已应用的版本跳过。

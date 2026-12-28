@@ -24,7 +24,7 @@
 #
 # 选项：
 #   --dir <路径>       安装目录（默认 root+systemd 用 /opt/cert-monitor，普通用户用 ~/cert-monitor）
-#   --port <端口>      服务端口，默认 3000
+#   --port <端口>      服务端口，默认 7071
 #   --host <地址>      监听地址，默认 127.0.0.1（内网访问用 0.0.0.0）
 #   --user <账户名>    systemd 服务账户，默认 certmon
 #   --token <token>    私有仓库的访问 token（也可用 GITHUB_TOKEN / GH_TOKEN 环境变量）
@@ -47,12 +47,12 @@ set -euo pipefail
 APP_NAME="cert-monitor"
 REPO_URL="${REPO_URL:-https://github.com/WMD001/cert-monitor.git}"
 BRANCH="${BRANCH:-main}"
-PORT="${PORT:-3000}"
+PORT="${PORT:-7071}"
 HOST="${HOST:-127.0.0.1}"
 SERVICE_USER="${SERVICE_USER:-certmon}"
 REPO_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 
-# Node.js 最低版本：22.13.0 起 node:sqlite 不再需要 --experimental-sqlite 标志
+# Node.js 最低版本：Vite 8 与备份脚本的 node:sqlite 均要求 >= 22.13.0
 MIN_NODE_MAJOR=22
 MIN_NODE_MINOR=13
 # 自动安装 Node 时用的主版本号
@@ -88,7 +88,7 @@ print_help() {
 
 选项：
   --dir <路径>       安装目录（默认 root+systemd 用 /opt/cert-monitor，普通用户用 ~/cert-monitor）
-  --port <端口>      服务端口，默认 3000
+  --port <端口>      服务端口，默认 7071
   --host <地址>      监听地址，默认 127.0.0.1（内网访问用 0.0.0.0）
   --user <账户名>    systemd 服务账户，默认 certmon
   --token <token>    私有仓库访问 token（也可用 GITHUB_TOKEN / GH_TOKEN）

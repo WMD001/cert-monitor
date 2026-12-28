@@ -2,6 +2,7 @@ import type {
   CertificateRecord,
   Channel,
   CheckOutcome,
+  CheckType,
   DashboardSummary,
   EventRecord,
   Monitor,
@@ -57,6 +58,8 @@ export interface MonitorPayload {
   port: number;
   sni?: string | null;
   resolve_ip?: string | null;
+  check_type?: CheckType;
+  manual_expires_at?: string | null;
   frequency_minutes: number;
   threshold_days?: number | null;
   enabled: boolean;

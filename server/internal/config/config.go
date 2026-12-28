@@ -104,7 +104,7 @@ func Get() *Config {
 
 	return &Config{
 		Host:     envString("HOST", "127.0.0.1"),
-		Port:     envInt("PORT", 3000),
+		Port:     envInt("PORT", 7071),
 		DataDir:  dataDir,
 		DBPath:   dbPath,
 		WebDist:  webDist,

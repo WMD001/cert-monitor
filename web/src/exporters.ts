@@ -1,4 +1,4 @@
-import type { Monitor, Severity } from './types.js';
+import type { CheckType, Monitor, Severity } from './types.js';
 
 /**
  * 导入 / 导出用的文件格式。
@@ -26,6 +26,8 @@ export interface MonitorExportItem {
   port: number;
   sni: string | null;
   resolve_ip: string | null;
+  check_type: CheckType;
+  manual_expires_at: string | null;
   frequency_minutes: number;
   threshold_days: number | null;
   enabled: boolean;
@@ -61,6 +63,8 @@ export function toMonitorExportItems(monitors: Monitor[]): MonitorExportItem[] {
     port: monitor.port,
     sni: monitor.sni ?? null,
     resolve_ip: monitor.resolve_ip ?? null,
+    check_type: monitor.check_type,
+    manual_expires_at: monitor.manual_expires_at,
     frequency_minutes: monitor.frequency_minutes,
     threshold_days: monitor.threshold_days ?? null,
     enabled: monitor.enabled === 1,

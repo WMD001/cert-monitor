@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/WMD001/cert-monitor/server/internal/config"
 	"github.com/WMD001/cert-monitor/server/internal/domain"
@@ -825,6 +826,179 @@ func TestUnknownRoute(t *testing.T) {
 	response := doJSON(t, server, http.MethodGet, "/api/does-not-exist", nil)
 	if response.Status != http.StatusNotFound {
 		t.Errorf("状态码 = %d, want %d", response.Status, http.StatusNotFound)
+	}
+}
+
+// TestManualExpiryCreate 手动到期监控的创建、校验与内网地址豁免。
+func TestManualExpiryCreate(t *testing.T) {
+	server, _ := newTestServer(t)
+	// newTestServer 默认禁止内网地址；手动到期项不发起网络连接，应当允许填内网资产地址。
+	date := time.Now().UTC().AddDate(0, 0, 40).Format("2006-01-02")
+
+	response := doJSON(t, server, http.MethodPost, "/api/monitors", map[string]any{
+		"name":              "生产数据库服务器",
+		"host":              "10.0.0.5",
+		"check_type":        "manual",
+		"manual_expires_at": date,
+		"frequency_minutes": 1440,
+	})
+	if response.Status != http.StatusCreated {
+		t.Fatalf("状态码 = %d, want %d（正文：%s）", response.Status, http.StatusCreated, response.Raw)
+	}
+	monitor, ok := response.Body["monitor"].(map[string]any)
+	if !ok {
+		t.Fatalf("响应缺少 monitor：%v", response.Body)
+	}
+	if monitor["check_type"] != "manual" {
+		t.Errorf("check_type = %v, want manual", monitor["check_type"])
+	}
+	wantISO := date + "T00:00:00.000Z"
+	if monitor["manual_expires_at"] != wantISO {
+		t.Errorf("manual_expires_at = %v, want %s", monitor["manual_expires_at"], wantISO)
+	}
+
+	invalidCases := []struct {
+		name    string
+		payload map[string]any
+	}{
+		{
+			name: "手动类型缺少到期时间",
+			payload: map[string]any{
+				"name": "缺日期", "host": "prod-01", "check_type": "manual",
+			},
+		},
+		{
+			name: "TLS 类型带到期时间",
+			payload: map[string]any{
+				"name": "混用", "host": "example.com", "check_type": "tls", "manual_expires_at": date,
+			},
+		},
+		{
+			name: "非法的到期日期",
+			payload: map[string]any{
+				"name": "坏日期", "host": "prod-01", "check_type": "manual", "manual_expires_at": "2027-02-30",
+			},
+		},
+		{
+			name: "未知的检查类型",
+			payload: map[string]any{
+				"name": "未知类型", "host": "example.com", "check_type": "ping",
+			},
+		},
+	}
+	for _, test := range invalidCases {
+		t.Run(test.name, func(t *testing.T) {
+			bad := doJSON(t, server, http.MethodPost, "/api/monitors", test.payload)
+			if bad.Status != http.StatusBadRequest {
+				t.Errorf("状态码 = %d, want %d（正文：%s）", bad.Status, http.StatusBadRequest, bad.Raw)
+			}
+		})
+	}
+}
+
+// TestManualExpiryCheckAndEvents 手动到期项的检测、事件文案与档位推进。
+func TestManualExpiryCheckAndEvents(t *testing.T) {
+	server, _ := newTestServer(t)
+	farDate := time.Now().UTC().AddDate(0, 0, 40).Format("2006-01-02")
+
+	created := doJSON(t, server, http.MethodPost, "/api/monitors", map[string]any{
+		"name": "云服务器续费", "host": "ecs-prod-01", "check_type": "manual",
+		"manual_expires_at": farDate,
+	})
+	if created.Status != http.StatusCreated {
+		t.Fatalf("创建失败：%d %s", created.Status, created.Raw)
+	}
+	id := monitorIDOf(t, created.Body)
+
+	// 首次检测：40 天后到期，healthy，不产生事件与证书记录
+	first := doJSON(t, server, http.MethodPost, "/api/monitors/"+itoa(id)+"/check", nil)
+	if first.Status != http.StatusOK {
+		t.Fatalf("检测失败：%d %s", first.Status, first.Raw)
+	}
+	outcome := first.Body["outcome"].(map[string]any)
+	if outcome["status"] != "healthy" {
+		t.Errorf("status = %v, want healthy", outcome["status"])
+	}
+	if outcome["eventId"] != nil {
+		t.Errorf("首次健康检测不应产生事件，eventId = %v", outcome["eventId"])
+	}
+	detail := doJSON(t, server, http.MethodGet, "/api/monitors/"+itoa(id), nil)
+	certs := detail.Body["certificates"].([]any)
+	if len(certs) != 0 {
+		t.Errorf("手动到期项不应产生证书采集记录，got %d", len(certs))
+	}
+
+	// 改期为 5 天后：立即重置档位，检测应产生状态变更事件，文案不带「证书」
+	soonDate := time.Now().UTC().AddDate(0, 0, 5).Format("2006-01-02")
+	patched := doJSON(t, server, http.MethodPatch, "/api/monitors/"+itoa(id), map[string]any{
+		"manual_expires_at": soonDate,
+	})
+	if patched.Status != http.StatusOK {
+		t.Fatalf("改期失败：%d %s", patched.Status, patched.Raw)
+	}
+	updated := patched.Body["monitor"].(map[string]any)
+	if updated["current_tier"] != nil {
+		t.Errorf("改期后 current_tier 应重置为 nil，got %v", updated["current_tier"])
+	}
+	if updated["next_check_at"] == nil {
+		t.Errorf("改期后应安排立即重检，next_check_at 为空")
+	}
+
+	second := doJSON(t, server, http.MethodPost, "/api/monitors/"+itoa(id)+"/check", nil)
+	if second.Status != http.StatusOK {
+		t.Fatalf("检测失败：%d %s", second.Status, second.Raw)
+	}
+	outcome = second.Body["outcome"].(map[string]any)
+	if outcome["status"] != "expiring_soon" || outcome["tier"].(float64) != 7 {
+		t.Errorf("status/tier = %v/%v, want expiring_soon/7", outcome["status"], outcome["tier"])
+	}
+	eventID := outcome["eventId"].(float64)
+	events := doJSON(t, server, http.MethodGet, "/api/events", nil)
+	found := false
+	for _, raw := range events.Body["items"].([]any) {
+		event := raw.(map[string]any)
+		if event["id"].(float64) != eventID {
+			continue
+		}
+		found = true
+		title := event["title"].(string)
+		message := event["message"].(string)
+		if strings.Contains(title, "证书") || strings.Contains(message, "证书") {
+			t.Errorf("手动到期事件文案不应提到证书：%s / %s", title, message)
+		}
+		if !strings.Contains(title, "到期状态变更为") {
+			t.Errorf("事件标题不符合预期：%s", title)
+		}
+	}
+	if !found {
+		t.Errorf("未找到事件 %v", eventID)
+	}
+
+	// 再改到 2 天后：档位从 7 推进到 3，应单独产生到期预警事件
+	criticalDate := time.Now().UTC().AddDate(0, 0, 2).Format("2006-01-02")
+	if patched := doJSON(t, server, http.MethodPatch, "/api/monitors/"+itoa(id), map[string]any{
+		"manual_expires_at": criticalDate,
+	}); patched.Status != http.StatusOK {
+		t.Fatalf("二次改期失败：%d %s", patched.Status, patched.Raw)
+	}
+	third := doJSON(t, server, http.MethodPost, "/api/monitors/"+itoa(id)+"/check", nil)
+	outcome = third.Body["outcome"].(map[string]any)
+	if outcome["tier"].(float64) != 3 {
+		t.Errorf("tier = %v, want 3", outcome["tier"])
+	}
+	events = doJSON(t, server, http.MethodGet, "/api/events", nil)
+	foundTierEvent := false
+	for _, raw := range events.Body["items"].([]any) {
+		event := raw.(map[string]any)
+		if event["type"] == "expiry_threshold" {
+			foundTierEvent = true
+			if title := event["title"].(string); !strings.Contains(title, "进入 3 天到期预警") {
+				t.Errorf("档位推进事件标题 = %s", title)
+			}
+		}
+	}
+	if !foundTierEvent {
+		t.Errorf("未产生档位推进事件")
 	}
 }
 

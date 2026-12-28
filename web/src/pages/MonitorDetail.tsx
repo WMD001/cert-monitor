@@ -4,7 +4,7 @@ import { SeverityBadge, StatusBadge } from '../components/StatusBadge.js';
 import { useAsync } from '../hooks.js';
 import type { CertificateRecord } from '../types.js';
 import { EVENT_TYPE_LABELS } from '../types.js';
-import { formatDateTime, relativeTime, severityColor } from '../utils.js';
+import { formatDateTime, formatFrequency, relativeTime, severityColor } from '../utils.js';
 
 interface ChainData {
   subjects: string[];
@@ -94,9 +94,9 @@ export default function MonitorDetail(): React.JSX.Element {
             <SeverityBadge severity={monitor.current_severity} />
           </h1>
           <div className="target mono">
-            {monitor.host}:{monitor.port}
-            {monitor.sni ? ` · SNI ${monitor.sni}` : ''}
-            {monitor.resolve_ip ? ` · 解析到 ${monitor.resolve_ip}` : ''}
+            {monitor.check_type === 'manual'
+              ? `${monitor.host} · 手动到期提醒`
+              : `${monitor.host}:${monitor.port}${monitor.sni ? ` · SNI ${monitor.sni}` : ''}${monitor.resolve_ip ? ` · 解析到 ${monitor.resolve_ip}` : ''}`}
           </div>
           <div className="muted-2" style={{ marginTop: 6 }}>
             最后检测 {relativeTime(monitor.last_checked_at)} · 下次检测{' '}
@@ -112,6 +112,41 @@ export default function MonitorDetail(): React.JSX.Element {
         </div>
       </div>
 
+      {monitor.check_type === 'manual' ? (
+        <section className="panel">
+          <div className="panel-head">
+            <h2>到期信息</h2>
+            <span className="sub">手动维护的到期时间</span>
+          </div>
+          <div className="panel-body">
+            <div className="kv-grid">
+              <div className="kv">
+                <div className="k">资产标识</div>
+                <div className="v mono">{monitor.host}</div>
+              </div>
+              <div className="kv">
+                <div className="k">到期时间</div>
+                <div className="v">{formatDateTime(monitor.manual_expires_at)}</div>
+              </div>
+              <div className="kv">
+                <div className="k">预警提前天数</div>
+                <div className="v">
+                  {monitor.threshold_days === null
+                    ? '默认 30/15/7/3 多级预警'
+                    : `${monitor.threshold_days} 天起逐级提醒`}
+                </div>
+              </div>
+              <div className="kv">
+                <div className="k">检查周期</div>
+                <div className="v">{formatFrequency(monitor.frequency_minutes)}</div>
+              </div>
+            </div>
+            <div className="hint" style={{ marginTop: 12 }}>
+              手动到期项不做 TLS 握手，也不产生证书采集记录；可在监控目标列表的「编辑」中修改到期日期。
+            </div>
+          </div>
+        </section>
+      ) : (
       <div className="grid-2">
         <section className="panel">
           <div className="panel-head">
@@ -236,7 +271,9 @@ export default function MonitorDetail(): React.JSX.Element {
           </div>
         </section>
       </div>
+      )}
 
+      {monitor.check_type !== 'manual' ? (
       <section className="panel">
         <div className="panel-head">
           <h2>采集历史</h2>
@@ -279,6 +316,7 @@ export default function MonitorDetail(): React.JSX.Element {
           </div>
         )}
       </section>
+      ) : null}
 
       <section className="panel">
         <div className="panel-head">

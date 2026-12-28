@@ -32,7 +32,7 @@
   安装目录，默认 %USERPROFILE%\cert-monitor
 
 .PARAMETER Port
-  服务端口，默认 3000
+  服务端口，默认 7071
 
 .PARAMETER HostAddress
   监听地址，默认 127.0.0.1（要让内网访问改成 0.0.0.0）
@@ -52,7 +52,7 @@
 [CmdletBinding()]
 param(
   [string]$InstallDir = '',
-  [int]$Port = 3000,
+  [int]$Port = 7071,
   [string]$HostAddress = '127.0.0.1',
   [string]$RepoUrl = 'https://github.com/WMD001/cert-monitor.git',
   [string]$Branch = 'main',
@@ -91,7 +91,7 @@ Write-Step '检查运行环境'
 
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if (-not $nodeCmd) {
-  Fail '未找到 node，请先安装 Node.js（要求 >= 22.13.0，node:sqlite 从该版本起无需 --experimental-sqlite 标志）'
+  Fail '未找到 node，请先安装 Node.js（要求 >= 22.13.0，构建前端与备份脚本需要）'
 }
 
 $nodeVersion = node --version

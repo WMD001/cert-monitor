@@ -11,7 +11,8 @@ import (
 // monitorColumns 监控项的字段顺序，查询与扫描共用，避免两处不同步。
 const monitorColumns = `id, name, host, port, sni, resolve_ip, check_type, frequency_minutes,
 	threshold_days, enabled, current_status, current_severity, current_tier, current_expires_at,
-	days_remaining, fingerprint256, last_checked_at, next_check_at, last_error, created_at, updated_at`
+	days_remaining, fingerprint256, last_checked_at, next_check_at, last_error, created_at, updated_at,
+	manual_expires_at`
 
 // MonitorInput 新建监控项时的字段。
 type MonitorInput struct {
@@ -25,6 +26,7 @@ type MonitorInput struct {
 	ThresholdDays    *int
 	Enabled          int
 	NextCheckAt      *string
+	ManualExpiresAt  *string
 }
 
 // MonitorPatch 更新监控项时的字段。
@@ -33,6 +35,7 @@ type MonitorInput struct {
 type MonitorPatch struct {
 	Name             *string
 	Host             *string
+	CheckType        *string
 	Port             *int
 	SNI              OptionalString
 	ResolveIP        OptionalString
@@ -41,6 +44,8 @@ type MonitorPatch struct {
 	Enabled          *int
 	NextCheckAt      OptionalString
 	LastCheckedAt    OptionalString
+	CurrentTier      OptionalInt
+	ManualExpiresAt  OptionalString
 }
 
 // CheckResultFields 一次检测的结论，用于回写监控项状态。
@@ -64,6 +69,7 @@ func scanMonitor(rows *sql.Rows) (domain.Monitor, error) {
 		fingerprint, lastCheckedAt, nextCheckAt sql.NullString
 		lastError                               sql.NullString
 		currentStatus, currentSeverity          sql.NullString
+		manualExpiresAt                         sql.NullString
 		thresholdDays, currentTier              sql.NullInt64
 		daysRemaining                           sql.NullFloat64
 	)
@@ -90,6 +96,7 @@ func scanMonitor(rows *sql.Rows) (domain.Monitor, error) {
 		&lastError,
 		&monitor.CreatedAt,
 		&monitor.UpdatedAt,
+		&manualExpiresAt,
 	); err != nil {
 		return domain.Monitor{}, err
 	}
@@ -106,6 +113,7 @@ func scanMonitor(rows *sql.Rows) (domain.Monitor, error) {
 	monitor.NextCheckAt = nullString(nextCheckAt)
 	monitor.LastError = nullString(lastError)
 	monitor.ThresholdDays = nullInt(thresholdDays)
+	monitor.ManualExpiresAt = nullString(manualExpiresAt)
 
 	return monitor, nil
 }
@@ -152,8 +160,8 @@ func InsertMonitor(ex Execer, input MonitorInput) (int64, error) {
 	timestamp := NowISO()
 	return Insert(ex, `INSERT INTO monitors (
        name, host, port, sni, resolve_ip, check_type, frequency_minutes,
-       threshold_days, enabled, next_check_at, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       threshold_days, enabled, next_check_at, created_at, updated_at, manual_expires_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		input.Name,
 		input.Host,
 		input.Port,
@@ -166,6 +174,7 @@ func InsertMonitor(ex Execer, input MonitorInput) (int64, error) {
 		input.NextCheckAt,
 		timestamp,
 		timestamp,
+		input.ManualExpiresAt,
 	)
 }
 
@@ -205,6 +214,9 @@ func UpdateMonitor(ex Execer, id int64, patch MonitorPatch) error {
 	if patch.Host != nil {
 		assignString("host", patch.Host)
 	}
+	if patch.CheckType != nil {
+		assignString("check_type", patch.CheckType)
+	}
 	if patch.Port != nil {
 		assignInt("port", patch.Port)
 	}
@@ -219,6 +231,8 @@ func UpdateMonitor(ex Execer, id int64, patch MonitorPatch) error {
 	}
 	assignOptionalString("next_check_at", patch.NextCheckAt)
 	assignOptionalString("last_checked_at", patch.LastCheckedAt)
+	assignOptionalInt("current_tier", patch.CurrentTier)
+	assignOptionalString("manual_expires_at", patch.ManualExpiresAt)
 
 	if len(fields) == 0 {
 		return nil

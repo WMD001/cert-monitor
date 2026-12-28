@@ -2,8 +2,12 @@ package httpapi
 
 import (
 	"encoding/json"
+	"strings"
+	"time"
 
 	"github.com/WMD001/cert-monitor/server/internal/domain"
+	"github.com/WMD001/cert-monitor/server/internal/lib"
+	"github.com/WMD001/cert-monitor/server/internal/store"
 )
 
 // 这一组函数负责「请求体长什么样」的校验，
@@ -19,6 +23,8 @@ type monitorBodyResult struct {
 	Port             int
 	SNI              *string
 	ResolveIP        *string
+	CheckType        domain.CheckType
+	ManualExpiresAt  *string
 	FrequencyMinutes int
 	ThresholdDays    *int
 	Enabled          bool
@@ -30,6 +36,7 @@ func (s *Server) parseMonitorBody(body requestBody) (monitorBodyResult, *httpErr
 	result := monitorBodyResult{
 		Port:             s.cfg.Defaults.Port,
 		FrequencyMinutes: s.cfg.Defaults.FrequencyMinutes,
+		CheckType:        domain.CheckTLS,
 		Enabled:          true,
 	}
 
@@ -51,6 +58,13 @@ func (s *Server) parseMonitorBody(body requestBody) (monitorBodyResult, *httpErr
 	if value, present, valid := v.nullableInt(body, "threshold_days", 1, 365); present && valid {
 		result.ThresholdDays = value
 	}
+	if rawType, present := body.field("check_type"); present {
+		if text, valid := v.checkEnum("check_type", rawType,
+			string(domain.CheckTLS), string(domain.CheckManual)); valid {
+			result.CheckType = domain.CheckType(text)
+		}
+	}
+	result.ManualExpiresAt = parseManualExpiryField(v, body)
 	if value, present, valid := v.optionalBool(body, "enabled"); present && valid {
 		result.Enabled = *value
 	}
@@ -59,6 +73,39 @@ func (s *Server) parseMonitorBody(body requestBody) (monitorBodyResult, *httpErr
 		return result, err
 	}
 	return result, nil
+}
+
+// parseManualExpiryField 读取并规范化 manual_expires_at。
+//
+// 接受 YYYY-MM-DD 或 ISO 8601，统一归一成当天 UTC 零点的 ISOLayout，
+// 便于与 current_expires_at 共用存储格式与日期比较逻辑。
+func parseManualExpiryField(v *validator, body requestBody) *string {
+	value, present, valid := v.optionalString(body, "manual_expires_at", 0, 64)
+	if !present || !valid {
+		return nil
+	}
+	if value == nil || strings.TrimSpace(*value) == "" {
+		return nil
+	}
+	normalized, ok := normalizeManualExpiry(*value)
+	if !ok {
+		v.add(v.path("manual_expires_at"), "请使用 YYYY-MM-DD 或 ISO 8601 格式的到期时间")
+		return nil
+	}
+	return &normalized
+}
+
+// normalizeManualExpiry 把日期字符串归一成 UTC 当天零点的 ISOLayout。
+func normalizeManualExpiry(raw string) (string, bool) {
+	text := strings.TrimSpace(raw)
+	if date, err := time.Parse("2006-01-02", text); err == nil {
+		return time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, time.UTC).Format(store.ISOLayout), true
+	}
+	if parsed, err := lib.ParseISO(text); err == nil {
+		utc := parsed.UTC()
+		return time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC).Format(store.ISOLayout), true
+	}
+	return "", false
 }
 
 // monitorPatchResult 局部更新监控项的入参。
@@ -70,17 +117,20 @@ func (s *Server) parseMonitorBody(body requestBody) (monitorBodyResult, *httpErr
 // .default()，所以这三个字段在请求里没传时也会取到默认值并被写回。
 // 这里照抄这个行为，避免同一个接口在两版后端上表现不一致。
 type monitorPatchResult struct {
-	Name             *string
-	Host             *string
-	Port             int
-	SNI              *string
-	SNIPresent       bool
-	ResolveIP        *string
-	ResolveIPPresent bool
-	FrequencyMinutes int
-	ThresholdDays    *int
-	ThresholdPresent bool
-	Enabled          int
+	Name                *string
+	Host                *string
+	Port                int
+	SNI                 *string
+	SNIPresent          bool
+	ResolveIP           *string
+	ResolveIPPresent    bool
+	FrequencyMinutes    int
+	ThresholdDays       *int
+	ThresholdPresent    bool
+	CheckType           *domain.CheckType
+	ManualExpiresAt     *string
+	ManualExpiryPresent bool
+	Enabled             int
 }
 
 // parseMonitorPatch 校验局部更新监控项的请求体。
@@ -115,6 +165,17 @@ func (s *Server) parseMonitorPatch(body requestBody) (monitorPatchResult, *httpE
 	if value, present, valid := v.nullableInt(body, "threshold_days", 1, 365); present && valid {
 		result.ThresholdDays = value
 		result.ThresholdPresent = present
+	}
+	if rawType, present := body.field("check_type"); present {
+		if text, valid := v.checkEnum("check_type", rawType,
+			string(domain.CheckTLS), string(domain.CheckManual)); valid {
+			checkType := domain.CheckType(text)
+			result.CheckType = &checkType
+		}
+	}
+	if _, present := body.field("manual_expires_at"); present {
+		result.ManualExpiryPresent = true
+		result.ManualExpiresAt = parseManualExpiryField(v, body)
 	}
 	if value, present, valid := v.optionalBool(body, "enabled"); present && valid {
 		result.Enabled = 0

@@ -58,6 +58,17 @@ func (s *Server) assertTargetAllowed(host string, resolveIP *string) *httpError 
 	return nil
 }
 
+// validateManualExpiryRule 校验检测方式与手动到期时间的搭配关系。
+func validateManualExpiryRule(checkType domain.CheckType, manualExpiresAt *string) *httpError {
+	if checkType == domain.CheckManual && manualExpiresAt == nil {
+		return newHTTPError(http.StatusBadRequest, "手动到期监控必须填写到期时间（manual_expires_at）")
+	}
+	if checkType != domain.CheckManual && manualExpiresAt != nil {
+		return newHTTPError(http.StatusBadRequest, "仅手动到期监控可设置到期时间（manual_expires_at）")
+	}
+	return nil
+}
+
 // handleListMonitors 列出全部监控项。
 func (s *Server) handleListMonitors(w http.ResponseWriter, r *http.Request) {
 	monitors, err := store.ListMonitors(s.db)
@@ -115,9 +126,17 @@ func (s *Server) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if httpErr := s.assertTargetAllowed(parsed.Host, parsed.ResolveIP); httpErr != nil {
+	if httpErr := validateManualExpiryRule(parsed.CheckType, parsed.ManualExpiresAt); httpErr != nil {
 		writeErrorResponse(w, httpErr)
 		return
+	}
+
+	// 手动到期项不发起网络连接，无需过内网地址限制。
+	if parsed.CheckType != domain.CheckManual {
+		if httpErr := s.assertTargetAllowed(parsed.Host, parsed.ResolveIP); httpErr != nil {
+			writeErrorResponse(w, httpErr)
+			return
+		}
 	}
 
 	enabled := 0
@@ -132,12 +151,13 @@ func (s *Server) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 		Port:             parsed.Port,
 		SNI:              parsed.SNI,
 		ResolveIP:        parsed.ResolveIP,
-		CheckType:        "tls",
+		CheckType:        string(parsed.CheckType),
 		FrequencyMinutes: parsed.FrequencyMinutes,
 		ThresholdDays:    parsed.ThresholdDays,
 		Enabled:          enabled,
 		// 立即纳入调度队列
-		NextCheckAt: &now,
+		NextCheckAt:     &now,
+		ManualExpiresAt: parsed.ManualExpiresAt,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "创建监控项失败："+err.Error())
@@ -183,14 +203,29 @@ func (s *Server) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	checkType := domain.CheckType(existing.CheckType)
+	if parsed.CheckType != nil {
+		checkType = *parsed.CheckType
+	}
+	manualExpiresAt := existing.ManualExpiresAt
+	if parsed.ManualExpiryPresent {
+		manualExpiresAt = parsed.ManualExpiresAt
+	}
+	if httpErr := validateManualExpiryRule(checkType, manualExpiresAt); httpErr != nil {
+		writeErrorResponse(w, httpErr)
+		return
+	}
+
 	// port / frequency_minutes / enabled 在原版里总是有值（zod 的 default 会补上），
 	// 所以这三个字段每次 PATCH 都会被写回。
 	port := parsed.Port
 	frequency := parsed.FrequencyMinutes
 	enabled := parsed.Enabled
+	checkTypeValue := string(checkType)
 	patch := store.MonitorPatch{
 		Name:             parsed.Name,
 		Host:             parsed.Host,
+		CheckType:        &checkTypeValue,
 		Port:             &port,
 		FrequencyMinutes: &frequency,
 		Enabled:          &enabled,
@@ -204,9 +239,25 @@ func (s *Server) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 	if parsed.ThresholdPresent {
 		patch.ThresholdDays = store.OptionalInt{Set: true, Value: parsed.ThresholdDays}
 	}
+	if parsed.ManualExpiryPresent {
+		patch.ManualExpiresAt = store.OptionalString{Set: true, Value: parsed.ManualExpiresAt}
+	}
 
-	// host / resolve_ip 有变化时重新过一遍内网地址这一关。
-	if parsed.Host != nil || parsed.ResolveIPPresent {
+	// 手动到期时间或检测方式变化时立即重检。
+	// 到期日推迟（或首次切换为手动类型）时清空旧档位，避免过期档位继续触发；
+	// 到期日提前时保留旧档位，让更紧急的档位仍能逐级提醒。
+	if checkType == domain.CheckManual && (parsed.ManualExpiryPresent || parsed.CheckType != nil) {
+		now := store.NowISO()
+		patch.NextCheckAt = store.OptionalString{Set: true, Value: &now}
+		postponed := existing.ManualExpiresAt == nil ||
+			(manualExpiresAt != nil && *manualExpiresAt > *existing.ManualExpiresAt)
+		if postponed {
+			patch.CurrentTier = store.OptionalInt{Set: true, Value: nil}
+		}
+	}
+
+	// host / resolve_ip 有变化时重新过一遍内网地址这一关（手动到期项除外）。
+	if checkType != domain.CheckManual && (parsed.Host != nil || parsed.ResolveIPPresent) {
 		host := existing.Host
 		if parsed.Host != nil {
 			host = *parsed.Host
@@ -383,7 +434,7 @@ func (s *Server) handleBulkCreate(w http.ResponseWriter, r *http.Request) {
 			Port:             target.Port,
 			SNI:              nil,
 			ResolveIP:        nil,
-			CheckType:        "tls",
+			CheckType:        string(domain.CheckTLS),
 			FrequencyMinutes: parsed.FrequencyMinutes,
 			ThresholdDays:    parsed.ThresholdDays,
 			Enabled:          enabled,

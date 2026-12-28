@@ -402,6 +402,98 @@ func tierValue(tier *int) int {
 	return *tier
 }
 
+// TestEvaluateManual 手动到期时间的状态与档位判定。
+func TestEvaluateManual(t *testing.T) {
+	cases := []struct {
+		name     string
+		expires  string
+		status   domain.MonitorStatus
+		severity domain.Severity
+		tier     int
+		days     float64
+	}{
+		{
+			name:     "30 天后到期命中 30 天档",
+			expires:  "2026-01-31T00:00:00.000Z",
+			status:   domain.StatusExpiringSoon,
+			severity: domain.SeverityInfo,
+			tier:     30,
+			days:     30,
+		},
+		{
+			name:     "10 天后到期命中 15 天档",
+			expires:  "2026-01-11T00:00:00.000Z",
+			status:   domain.StatusExpiringSoon,
+			severity: domain.SeverityWarning,
+			tier:     15,
+			days:     10,
+		},
+		{
+			name:     "2 天后到期命中 3 天档且为严重",
+			expires:  "2026-01-03T00:00:00.000Z",
+			status:   domain.StatusExpiringSoon,
+			severity: domain.SeverityCritical,
+			tier:     3,
+			days:     2,
+		},
+		{
+			name:     "已过期判为 expired",
+			expires:  "2025-12-30T00:00:00.000Z",
+			status:   domain.StatusExpired,
+			severity: domain.SeverityCritical,
+			days:     -2,
+		},
+		{
+			name:     "超过 30 天判为 healthy",
+			expires:  "2026-02-10T00:00:00.000Z",
+			status:   domain.StatusHealthy,
+			severity: domain.SeverityInfo,
+			days:     40,
+		},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			got := domain.EvaluateManual(domain.ManualEvaluationInput{
+				ExpiresAt: test.expires,
+				Now:       testNow,
+			})
+			if got.Status != test.status {
+				t.Errorf("status = %s, want %s", got.Status, test.status)
+			}
+			if got.Severity != test.severity {
+				t.Errorf("severity = %s, want %s", got.Severity, test.severity)
+			}
+			if tierValue(got.Tier) != test.tier {
+				t.Errorf("tier = %d, want %d", tierValue(got.Tier), test.tier)
+			}
+			if got.DaysRemaining == nil || *got.DaysRemaining != test.days {
+				t.Errorf("daysRemaining = %v, want %v", got.DaysRemaining, test.days)
+			}
+			if got.ExpiresAt == nil || *got.ExpiresAt != test.expires {
+				t.Errorf("expiresAt = %v, want %s", got.ExpiresAt, test.expires)
+			}
+			wantIssues := 1
+			if test.status == domain.StatusHealthy {
+				wantIssues = 0
+			}
+			if len(got.Issues) != wantIssues {
+				t.Errorf("issues 长度 = %d, want %d", len(got.Issues), wantIssues)
+			}
+		})
+	}
+
+	t.Run("非法到期时间兜底为 unreachable", func(t *testing.T) {
+		got := domain.EvaluateManual(domain.ManualEvaluationInput{
+			ExpiresAt: "not-a-date",
+			Now:       testNow,
+		})
+		if got.Status != domain.StatusUnreachable || got.Severity != domain.SeverityCritical {
+			t.Errorf("status/severity = %s/%s, want unreachable/critical", got.Status, got.Severity)
+		}
+	})
+}
+
 // intPtr 返回指向给定值的指针。
 func intPtr(value int) *int {
 	return &value

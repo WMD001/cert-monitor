@@ -224,6 +224,75 @@ func Evaluate(input EvaluationInput) Evaluation {
 	}
 }
 
+// ManualEvaluationInput 手动到期提醒的判定输入。
+type ManualEvaluationInput struct {
+	// ExpiresAt 手动设置的到期时间（ISO 8601，UTC）
+	ExpiresAt string
+	// Thresholds 生效的到期预警档位（天）；为空则用默认的 30/15/7/3
+	Thresholds []int
+	// Now 判定基准时刻，零值表示取当前时间
+	Now time.Time
+}
+
+// EvaluateManual 按手动设置的到期时间判定状态，不采集证书。
+//
+// 复用 ResolveTier 与 tierSeverity，因此手动到期项与证书探测项拥有完全一致的
+// 档位推进语义（30 → 15 → 7 → 3 天逐级提醒）与严重级别。
+func EvaluateManual(input ManualEvaluationInput) Evaluation {
+	thresholds := input.Thresholds
+	if len(thresholds) == 0 {
+		thresholds = DefaultThresholds
+	}
+	now := input.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	expiresAt, err := time.Parse(time.RFC3339Nano, input.ExpiresAt)
+	if err != nil {
+		issue := "到期时间无法解析：" + err.Error()
+		return Evaluation{
+			Status:   StatusUnreachable,
+			Severity: SeverityCritical,
+			Issues:   []string{issue},
+		}
+	}
+
+	msRemaining := expiresAt.Sub(now).Milliseconds()
+	daysRemaining := math.Floor(float64(msRemaining) / 86_400_000)
+
+	var tier *int
+	if daysRemaining >= 0 {
+		tier = ResolveTier(daysRemaining, thresholds)
+	}
+
+	status := StatusHealthy
+	severity := SeverityInfo
+	issues := []string{}
+	switch {
+	case daysRemaining < 0:
+		status = StatusExpired
+		severity = SeverityCritical
+		issues = append(issues, "目标已于 "+input.ExpiresAt+" 过期 "+
+			trimFloat(math.Abs(daysRemaining))+" 天")
+	case tier != nil:
+		status = StatusExpiringSoon
+		severity = tierSeverity(*tier)
+		issues = append(issues, "目标将在 "+trimFloat(daysRemaining)+" 天后到期（"+input.ExpiresAt+"）")
+	}
+
+	days := daysRemaining
+	expires := input.ExpiresAt
+	return Evaluation{
+		Status:        status,
+		Severity:      severity,
+		DaysRemaining: &days,
+		ExpiresAt:     &expires,
+		Tier:          tier,
+		Issues:        issues,
+	}
+}
+
 // trimFloat 把浮点数渲染成不带多余小数位的字符串（整数直接输出）。
 //
 // 剩余天数来自 math.Floor，恒为整数，这里保留浮点兜底以防调用方传入小数。

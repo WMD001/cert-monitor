@@ -1,3 +1,5 @@
+export type CheckType = 'tls' | 'manual';
+
 export type MonitorStatus =
   | 'healthy'
   | 'expiring_soon'
@@ -24,7 +26,7 @@ export interface Monitor {
   port: number;
   sni: string | null;
   resolve_ip: string | null;
-  check_type: 'tls';
+  check_type: CheckType;
   frequency_minutes: number;
   threshold_days: number | null;
   enabled: number;
@@ -39,6 +41,7 @@ export interface Monitor {
   last_error: string | null;
   created_at: string;
   updated_at: string;
+  manual_expires_at: string | null;
 }
 
 export interface CertificateRecord {

@@ -1,7 +1,19 @@
 // Package domain 定义监控状态、严重级别等核心类型与判定规则。
 package domain
 
-// MonitorStatus 监控目标当前的证书状态。
+// CheckType 监控目标的检测方式。
+type CheckType string
+
+// 两种检测方式：抓取 TLS 证书、按手动设置的到期时间提醒。
+const (
+	CheckTLS    CheckType = "tls"
+	CheckManual CheckType = "manual"
+)
+
+// CheckTypes 全部检测方式。
+var CheckTypes = []CheckType{CheckTLS, CheckManual}
+
+// MonitorStatus 监控目标当前的状态。
 type MonitorStatus string
 
 // 六种真实状态。
@@ -131,6 +143,8 @@ type Monitor struct {
 	CreatedAt        string         `json:"created_at"`
 	UpdatedAt        string         `json:"updated_at"`
 	CurrentTier      *int           `json:"current_tier"`
+	// ManualExpiresAt 仅在 check_type = manual 时有值，格式与 current_expires_at 一致（ISO UTC）。
+	ManualExpiresAt *string `json:"manual_expires_at"`
 }
 
 // Certificate 一次证书采集记录。

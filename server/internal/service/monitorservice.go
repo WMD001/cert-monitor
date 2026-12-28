@@ -107,9 +107,18 @@ func buildEventText(monitor domain.Monitor, evaluation domain.Evaluation, eventT
 		detail = joinWith(evaluation.Issues, "；")
 	}
 	statusLabel := domain.StatusLabels[evaluation.Status]
+	isManual := monitor.CheckType == string(domain.CheckManual)
+	subject := "证书"
+	if isManual {
+		subject = "资产"
+	}
 
 	switch eventType {
 	case domain.EventRecovered:
+		if isManual {
+			return monitor.Name + " 到期状态已恢复",
+				"状态从异常恢复为“" + statusLabel + "”。" + detail
+		}
 		return monitor.Name + " 证书状态已恢复",
 			"状态从异常恢复为“" + statusLabel + "”。" + detail
 	case domain.EventExpiryThreshold:
@@ -126,7 +135,7 @@ func buildEventText(monitor domain.Monitor, evaluation domain.Evaluation, eventT
 			expiresAt = *evaluation.ExpiresAt
 		}
 		return monitor.Name + " 进入 " + itoa(tier) + " 天到期预警",
-			"证书剩余 " + formatNumber(days) + " 天，到期时间 " + expiresAt + "。" + detail
+			subject + "剩余 " + formatNumber(days) + " 天，到期时间 " + expiresAt + "。" + detail
 	case domain.EventCertificateRenewed:
 		days := 0.0
 		if evaluation.DaysRemaining != nil {
@@ -139,6 +148,10 @@ func buildEventText(monitor domain.Monitor, evaluation domain.Evaluation, eventT
 		return monitor.Name + " 证书已更新",
 			"检测到新的证书指纹，当前剩余 " + formatNumber(days) + " 天，到期时间 " + expiresAt + "。"
 	default:
+		if isManual {
+			return monitor.Name + " 到期状态变更为" + statusLabel,
+				"判定结论：" + detail
+		}
 		return monitor.Name + " 证书状态变更为" + statusLabel,
 			"检测结论：" + detail
 	}
@@ -148,18 +161,34 @@ func buildEventText(monitor domain.Monitor, evaluation domain.Evaluation, eventT
 func (s *Service) CheckMonitor(monitor domain.Monitor) (CheckOutcome, error) {
 	thresholds := s.EffectiveThresholds(monitor)
 
-	collected := collector.CollectCertificate(collector.Target{
-		Host:      monitor.Host,
-		Port:      monitor.Port,
-		SNI:       stringOrEmpty(monitor.SNI),
-		ResolveIP: stringOrEmpty(monitor.ResolveIP),
-	}, s.cfg.Scheduler.TimeoutMs, s.cfg.Security.AllowPrivateTargets)
+	var collected collector.Result
+	var evaluation domain.Evaluation
+	isManual := monitor.CheckType == string(domain.CheckManual)
+	if isManual {
+		// 手动到期项不需要 TLS 握手，直接按设置的到期日计算状态与预警档位。
+		expiresAt := ""
+		if monitor.ManualExpiresAt != nil {
+			expiresAt = *monitor.ManualExpiresAt
+		}
+		evaluation = domain.EvaluateManual(domain.ManualEvaluationInput{
+			ExpiresAt:  expiresAt,
+			Thresholds: thresholds,
+		})
+		collected = collector.Result{OK: true}
+	} else {
+		collected = collector.CollectCertificate(collector.Target{
+			Host:      monitor.Host,
+			Port:      monitor.Port,
+			SNI:       stringOrEmpty(monitor.SNI),
+			ResolveIP: stringOrEmpty(monitor.ResolveIP),
+		}, s.cfg.Scheduler.TimeoutMs, s.cfg.Security.AllowPrivateTargets)
 
-	evaluation := domain.Evaluate(domain.EvaluationInput{
-		Snapshot:   collected.Snapshot,
-		Error:      collected.Error,
-		Thresholds: thresholds,
-	})
+		evaluation = domain.Evaluate(domain.EvaluationInput{
+			Snapshot:   collected.Snapshot,
+			Error:      collected.Error,
+			Thresholds: thresholds,
+		})
+	}
 
 	checkedAt := store.NowISO()
 	nextCheckAt := s.ComputeNextCheckAt(monitor, evaluation.DaysRemaining)
@@ -171,6 +200,8 @@ func (s *Service) CheckMonitor(monitor domain.Monitor) (CheckOutcome, error) {
 		fingerprint = &value
 		expiresValue := collected.Snapshot.ExpiresAt
 		expiresAt = &expiresValue
+	} else if isManual {
+		expiresAt = evaluation.ExpiresAt
 	}
 
 	if collected.OK && collected.Snapshot != nil {

@@ -7,7 +7,7 @@ import { Modal } from '../components/Modal.js';
 import { StatusBadge } from '../components/StatusBadge.js';
 import { buildMonitorsExport, exportFileName, formatExport } from '../exporters.js';
 import { useAsync } from '../hooks.js';
-import { STATUS_LABELS, type Monitor, type MonitorStatus } from '../types.js';
+import { STATUS_LABELS, type CheckType, type Monitor, type MonitorStatus } from '../types.js';
 import { formatDateTime, formatFrequency, relativeTime } from '../utils.js';
 import { parseNumberField, parseOptionalNumberField, RANGES } from '../validation.js';
 
@@ -18,6 +18,9 @@ interface FormState {
   port: string;
   sni: string;
   resolve_ip: string;
+  check_type: CheckType;
+  /** 手动到期时间，YYYY-MM-DD */
+  manual_expires_at: string;
   /** 检查周期（分钟），字符串存储 */
   frequency_minutes: string;
   threshold_days: string;
@@ -30,10 +33,19 @@ const emptyForm: FormState = {
   port: '443',
   sni: '',
   resolve_ip: '',
+  check_type: 'tls',
+  manual_expires_at: '',
   frequency_minutes: '1440',
   threshold_days: '',
   enabled: true,
 };
+
+/** 校验 YYYY-MM-DD 是不是真实存在的日期 */
+function isValidDate(text: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const parsed = new Date(`${text}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === text;
+}
 
 const FILTERS: Array<{ key: 'all' | MonitorStatus; label: string }> = [
   { key: 'all', label: '全部' },
@@ -91,6 +103,10 @@ export default function Monitors(): React.JSX.Element {
       port: String(monitor.port),
       sni: monitor.sni ?? '',
       resolve_ip: monitor.resolve_ip ?? '',
+      check_type: monitor.check_type,
+      manual_expires_at: monitor.manual_expires_at
+        ? monitor.manual_expires_at.slice(0, 10)
+        : '',
       frequency_minutes: String(monitor.frequency_minutes),
       threshold_days: monitor.threshold_days === null ? '' : String(monitor.threshold_days),
       enabled: monitor.enabled === 1,
@@ -117,7 +133,12 @@ export default function Monitors(): React.JSX.Element {
       return;
     }
     if (!form.host.trim()) {
-      setFormError('请填写域名或 IP');
+      setFormError(form.check_type === 'manual' ? '请填写资产标识' : '请填写域名或 IP');
+      return;
+    }
+    const isManual = form.check_type === 'manual';
+    if (isManual && !isValidDate(form.manual_expires_at.trim())) {
+      setFormError('请选择有效的到期日期');
       return;
     }
 
@@ -142,8 +163,10 @@ export default function Monitors(): React.JSX.Element {
       name: form.name.trim(),
       host: form.host.trim(),
       port: port.value,
-      sni: form.sni.trim() || null,
-      resolve_ip: form.resolve_ip.trim() || null,
+      sni: isManual ? null : form.sni.trim() || null,
+      resolve_ip: isManual ? null : form.resolve_ip.trim() || null,
+      check_type: form.check_type,
+      manual_expires_at: isManual ? form.manual_expires_at.trim() : null,
       frequency_minutes: frequency.value,
       threshold_days: threshold.value,
       enabled: form.enabled,
@@ -196,7 +219,7 @@ export default function Monitors(): React.JSX.Element {
       <div className="page-head">
         <div>
           <h1>监控目标</h1>
-          <p>管理需要持续检测的 HTTPS 证书</p>
+          <p>管理 HTTPS 证书探测与手动设置的到期提醒</p>
         </div>
         <div className="page-actions">
           <button type="button" className="btn" onClick={reload}>
@@ -278,13 +301,17 @@ export default function Monitors(): React.JSX.Element {
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span>{monitor.name}</span>
+                        {monitor.check_type === 'manual' ? (
+                          <span className="badge neutral">手动到期</span>
+                        ) : null}
                         {monitor.enabled === 0 ? (
                           <span className="badge neutral">已暂停</span>
                         ) : null}
                       </div>
                       <div className="muted-2 mono">
-                        {monitor.host}:{monitor.port}
-                        {monitor.sni ? ` · SNI ${monitor.sni}` : ''}
+                        {monitor.check_type === 'manual'
+                          ? monitor.host
+                          : `${monitor.host}:${monitor.port}${monitor.sni ? ` · SNI ${monitor.sni}` : ''}`}
                       </div>
                     </td>
                     <td>
@@ -377,57 +404,91 @@ export default function Monitors(): React.JSX.Element {
           {formError ? <div className="alert error">{formError}</div> : null}
 
           <div className="field">
+            <label htmlFor="f-check-type">监控类型</label>
+            <select
+              id="f-check-type"
+              value={form.check_type}
+              onChange={(event) =>
+                setForm({ ...form, check_type: event.target.value as CheckType })
+              }
+            >
+              <option value="tls">TLS 证书探测</option>
+              <option value="manual">手动设置到期时间</option>
+            </select>
+            <div className="hint">手动类型适用于服务器、域名、云资源等证书以外的到期提醒</div>
+          </div>
+
+          <div className="field">
             <label htmlFor="f-name">名称</label>
             <input
               id="f-name"
               value={form.name}
-              placeholder="例如：官网主站"
+              placeholder="例如：官网主站 / 生产数据库服务器"
               onChange={(event) => setForm({ ...form, name: event.target.value })}
             />
           </div>
 
           <div className="field-row">
             <div className="field">
-              <label htmlFor="f-host">域名 / IP</label>
+              <label htmlFor="f-host">
+                {form.check_type === 'manual' ? '资产标识' : '域名 / IP'}
+              </label>
               <input
                 id="f-host"
                 value={form.host}
-                placeholder="example.com"
+                placeholder={form.check_type === 'manual' ? '例如：prod-sh-01' : 'example.com'}
                 onChange={(event) => setForm({ ...form, host: event.target.value })}
               />
             </div>
-            <div className="field">
-              <label htmlFor="f-port">端口</label>
-              <input
-                id="f-port"
-                type="number"
-                value={form.port}
-                onChange={(event) => setForm({ ...form, port: event.target.value })}
-              />
-            </div>
+            {form.check_type === 'manual' ? (
+              <div className="field">
+                <label htmlFor="f-manual-expiry">到期日期</label>
+                <input
+                  id="f-manual-expiry"
+                  type="date"
+                  value={form.manual_expires_at}
+                  onChange={(event) =>
+                    setForm({ ...form, manual_expires_at: event.target.value })
+                  }
+                />
+                <div className="hint">按到期日计算剩余天数，沿用 30/15/7/3 天预警</div>
+              </div>
+            ) : (
+              <div className="field">
+                <label htmlFor="f-port">端口</label>
+                <input
+                  id="f-port"
+                  type="number"
+                  value={form.port}
+                  onChange={(event) => setForm({ ...form, port: event.target.value })}
+                />
+              </div>
+            )}
           </div>
 
-          <div className="field-row">
-            <div className="field">
-              <label htmlFor="f-sni">SNI（可选）</label>
-              <input
-                id="f-sni"
-                value={form.sni}
-                placeholder="留空则使用域名"
-                onChange={(event) => setForm({ ...form, sni: event.target.value })}
-              />
+          {form.check_type === 'tls' ? (
+            <div className="field-row">
+              <div className="field">
+                <label htmlFor="f-sni">SNI（可选）</label>
+                <input
+                  id="f-sni"
+                  value={form.sni}
+                  placeholder="留空则使用域名"
+                  onChange={(event) => setForm({ ...form, sni: event.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="f-ip">指定解析 IP（可选）</label>
+                <input
+                  id="f-ip"
+                  value={form.resolve_ip}
+                  placeholder="留空则走正常 DNS"
+                  onChange={(event) => setForm({ ...form, resolve_ip: event.target.value })}
+                />
+                <div className="hint">用于内网证书或同一 IP 多站点的场景</div>
+              </div>
             </div>
-            <div className="field">
-              <label htmlFor="f-ip">指定解析 IP（可选）</label>
-              <input
-                id="f-ip"
-                value={form.resolve_ip}
-                placeholder="留空则走正常 DNS"
-                onChange={(event) => setForm({ ...form, resolve_ip: event.target.value })}
-              />
-              <div className="hint">用于内网证书或同一 IP 多站点的场景</div>
-            </div>
-          </div>
+          ) : null}
 
           <div className="field-row">
             <div className="field">
