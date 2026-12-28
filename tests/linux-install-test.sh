@@ -75,7 +75,6 @@ chmod +x "$STUB_DIR"/*
 
 export PATH="$STUB_DIR:$PATH"
 export STUB_LOG="$LOG"
-export ALLOWED_APP_DIR_PREFIXES="$SANDBOX/opt"
 
 # ---------------------------------------------------------------- 准备被测脚本的依赖
 
@@ -112,6 +111,7 @@ contains "主 unit 指向应用目录内的 YAML 配置" "$UNIT" "Environment=MO
 contains "主 unit 只放行 data 目录可写" "$UNIT" "ReadWritePaths=$APP_DIR/data"
 contains "主 unit 使用服务账户" "$UNIT" "User=certmon"
 not_contains "unit 里没有残留 EnvironmentFile" "$UNIT" "EnvironmentFile="
+not_contains "unit 不限制家目录下的应用目录" "$UNIT" "ProtectHome="
 
 contains "备份 unit 指向实际应用目录" "$BACKUP_UNIT" "WorkingDirectory=$APP_DIR"
 contains "备份 unit 指向应用目录内的 YAML 配置" "$BACKUP_UNIT" "Environment=MON_CONFIG_FILE=$CONFIG_FILE"
@@ -120,7 +120,8 @@ not_contains "备份 unit 不依赖 Node.js" "$BACKUP_UNIT" "/usr/bin/node"
 not_contains "备份 unit 不硬编码 --keep" "$BACKUP_UNIT" "--keep"
 
 if [ -f "$CONFIG_FILE" ]; then pass "YAML 配置位于应用目录内"; else fail "YAML 配置位于应用目录内（未找到：$CONFIG_FILE）"; fi
-contains "YAML 里的 mon_data_dir 指向实际数据目录" "$CONFIGFILE" "mon_data_dir: $APP_DIR/data"
+contains "YAML 里的 mon_data_dir 为应用目录内相对路径" "$CONFIGFILE" "mon_data_dir: data"
+not_contains "YAML 未写死 /opt/cert-monitor" "$CONFIGFILE" "/opt/cert-monitor"
 contains "YAML 里的 mon_backup_keep 采用安装时的保留份数" "$CONFIGFILE" "mon_backup_keep: 30"
 
 UNIT_FILE="$UNIT_DIR/cert-monitor.service"
@@ -145,12 +146,18 @@ for f in deploy/install-systemd.sh deploy/install-service.sh deploy/uninstall-se
   else
     pass "$f 不自动下载工具链或依赖"
   fi
-  if grep -vE '^[[:space:]]*(#|echo)' "$REPO_ROOT/$f" | grep -qE '(^|[^[:alnum:]_])(crontab|/etc/cert-monitor|/etc/systemd/system)([^[:alnum:]_]|$)'; then
+  if grep -vE '^[[:space:]]*(#|echo)' "$REPO_ROOT/$f" | grep -qE '(^|[^[:alnum:]_])(crontab|/etc/cert-monitor|/etc/systemd/system|/opt/cert-monitor)([^[:alnum:]_]|$)'; then
     fail "$f 含应用目录外的配置路径或 crontab"
   else
     pass "$f 不写应用目录外的配置文件"
   fi
 done
+
+if grep -q '/opt/cert-monitor' "$REPO_ROOT/deploy/cert-monitor.yml.example" "$REPO_ROOT/deploy/cert-monitor.service" "$REPO_ROOT/deploy/cert-monitor-backup.service"; then
+  fail "配置模板与 unit 模板未写死 /opt/cert-monitor"
+else
+  pass "配置模板与 unit 模板未写死 /opt/cert-monitor"
+fi
 
 if find "$REPO_ROOT/scripts" -maxdepth 1 -name '*.mjs' | grep -q .; then
   fail "scripts/ 下已无 Node(.mjs) 脚本"
@@ -158,36 +165,54 @@ else
   pass "scripts/ 下已无 Node(.mjs) 脚本"
 fi
 
-# ---------------------------------------------------------------- 4. Release 包安装与卸载
+# ---------------------------------------------------------------- 4. Release 包就地安装、数据复用与卸载
 
 echo
 echo "[4] install-service.sh 与 uninstall-service.sh"
 RELEASE_DIR="$SANDBOX/release-pkg"
-RELEASE_APP="$SANDBOX/opt/release-app"
-mkdir -p "$RELEASE_DIR/bin" "$RELEASE_DIR/web/dist" "$RELEASE_APP"
-printf '\x7fELF fake binary' > "$RELEASE_DIR/bin/cert-monitor"
+mkdir -p "$RELEASE_DIR/server/bin" "$RELEASE_DIR/web/dist"
+printf '\x7fELF fake binary' > "$RELEASE_DIR/server/bin/cert-monitor"
+chmod 755 "$RELEASE_DIR/server/bin/cert-monitor"
 printf '<!doctype html><html></html>\n' > "$RELEASE_DIR/web/dist/index.html"
 cp "$REPO_ROOT/deploy/cert-monitor.yml.example" "$RELEASE_DIR/"
 cp "$REPO_ROOT/deploy/install-service.sh" "$REPO_ROOT/deploy/uninstall-service.sh" "$RELEASE_DIR/"
 
-OUT="$(APP_DIR="$RELEASE_APP" bash "$RELEASE_DIR/install-service.sh" 2>&1)"
-check "install-service.sh 退出码为 0" "$?" "0"
-REL_UNIT="$RELEASE_APP/systemd/cert-monitor.service"
-REL_CONFIG="$RELEASE_APP/cert-monitor.yml"
+# 默认就地安装：解压目录即应用目录，不改 APP_DIR
+OUT="$(bash "$RELEASE_DIR/install-service.sh" 2>&1)"
+check "install-service.sh 默认就地安装退出码为 0" "$?" "0"
+REL_UNIT="$RELEASE_DIR/systemd/cert-monitor.service"
+REL_CONFIG="$RELEASE_DIR/cert-monitor.yml"
+REL_DATA="$RELEASE_DIR/data"
+if grep -qE '(chmod (755|\+x) "\$DST_BIN"|install -m 755)' "$REPO_ROOT/deploy/install-service.sh"; then
+  pass "安装脚本为二进制设置执行权限"
+else
+  fail "安装脚本为二进制设置执行权限"
+fi
 if [ -f "$REL_UNIT" ]; then pass "Release unit 位于应用目录内"; else fail "Release unit 位于应用目录内（未找到：$REL_UNIT）"; fi
 REL_UNIT_CONTENT="$(cat "$REL_UNIT" 2>/dev/null)"
 contains "Release unit 指向应用目录内的 YAML" "$REL_UNIT_CONTENT" "Environment=MON_CONFIG_FILE=$REL_CONFIG"
 not_contains "Release unit 无 EnvironmentFile" "$REL_UNIT_CONTENT" "EnvironmentFile="
-contains "Release unit 指向应用目录内的数据目录" "$REL_UNIT_CONTENT" "ReadWritePaths=$RELEASE_APP/data"
+not_contains "Release unit 不限制家目录" "$REL_UNIT_CONTENT" "ProtectHome="
+contains "Release unit 指向应用目录内的数据目录" "$REL_UNIT_CONTENT" "ReadWritePaths=$REL_DATA"
 contains "Release 安装通过 systemctl link 注册" "$(cat "$LOG")" "systemctl link $REL_UNIT"
 if [ -f "$REL_CONFIG" ]; then pass "Release YAML 配置位于应用目录内"; else fail "Release YAML 配置位于应用目录内（未找到：$REL_CONFIG）"; fi
-contains "Release YAML 的 mon_data_dir 指向实际数据目录" "$(cat "$REL_CONFIG" 2>/dev/null)" "mon_data_dir: $RELEASE_APP/data"
+contains "Release YAML 的 mon_data_dir 为相对路径" "$(cat "$REL_CONFIG" 2>/dev/null)" "mon_data_dir: data"
+
+# 已有配置与数据时再次安装：必须沿用，不重建到别处、不覆盖
+printf 'existing-db-sentinel\n' > "$REL_DATA/cert-monitor.db"
+printf 'mon_port: 8123\nmon_data_dir: data\n' > "$REL_CONFIG"
+: > "$LOG"
+OUT="$(bash "$RELEASE_DIR/install-service.sh" 2>&1)"
+check "已有数据再次安装退出码为 0" "$?" "0"
+if [ "$(cat "$REL_DATA/cert-monitor.db")" = "existing-db-sentinel" ]; then pass "已有数据库保持不变"; else fail "已有数据库保持不变"; fi
+contains "已有配置保持不变" "$(cat "$REL_CONFIG")" "mon_port: 8123"
+contains "已有数据时 unit 仍指向同一应用目录" "$(cat "$REL_UNIT")" "Environment=MON_CONFIG_FILE=$REL_CONFIG"
 
 : > "$LOG"
-OUT="$(APP_DIR="$RELEASE_APP" bash "$RELEASE_DIR/uninstall-service.sh" 2>&1)"
+OUT="$(bash "$RELEASE_DIR/uninstall-service.sh" 2>&1)"
 check "uninstall-service.sh 退出码为 0" "$?" "0"
 contains "卸载时解除 systemd 注册" "$(cat "$LOG")" "systemctl unlink cert-monitor.service"
-if [ -f "$REL_UNIT" ] && [ -f "$REL_CONFIG" ]; then pass "卸载保留应用目录内的 unit 与 YAML"; else fail "卸载保留应用目录内的 unit 与 YAML"; fi
+if [ -f "$REL_UNIT" ] && [ -f "$REL_CONFIG" ] && [ -f "$REL_DATA/cert-monitor.db" ]; then pass "卸载保留应用目录内的 unit、YAML 与数据"; else fail "卸载保留应用目录内的 unit、YAML 与数据"; fi
 
 : > "$LOG"
 OUT="$(APP_DIR="$APP_DIR" bash "$REPO_ROOT/deploy/install-systemd.sh" --uninstall 2>&1)"
