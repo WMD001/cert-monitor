@@ -1,0 +1,26 @@
+# 证书监控服务配置文件
+# 优先级：内置默认值 < 本文件 < MON_* 环境变量
+# 所有名称统一使用 mon 前缀，避免与系统或其他应用的变量重名
+
+mon_host: 127.0.0.1
+mon_port: 7071
+
+# 数据目录（数据库、备份等持久化数据均在此）
+# 安装脚本会自动替换为应用目录下的 data
+mon_data_dir: /opt/cert-monitor/data
+
+# mon_db_path: /opt/cert-monitor/data/cert-monitor.db
+# mon_base_url: http://127.0.0.1:7071
+mon_log_level: info
+
+mon_allow_private_targets: true
+# mon_cors_origins: "https://a.example,https://b.example"
+
+mon_retention_certificates_days: 180
+mon_retention_events_days: 90
+mon_retention_notification_logs_days: 30
+mon_retention_cleanup_interval_ms: 21600000
+mon_email_timeout_ms: 15000
+
+# 备份脚本专用：保留最近多少份备份
+# mon_backup_keep: 14

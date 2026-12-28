@@ -33,13 +33,12 @@ function printUsage() {
 选项：
   --out <路径>    备份输出路径，默认 <仓库>/data/backups/cert-monitor-<YYYYMMDD-HHmmss>.db
   --keep <份数>   保留最近多少份备份，默认 ${DEFAULT_KEEP}（小于 1 表示不清理旧备份）
-  --db <路径>     被备份的数据库文件，默认取 DB_PATH / DATA_DIR 环境变量，其次 <仓库>/data/cert-monitor.db
+  --db <路径>     被备份的数据库文件，默认取 cert-monitor.yml / MON_* 环境变量，其次 <应用目录>/data/cert-monitor.db
   -h, --help      显示本帮助
 
-环境变量：
-  DB_PATH         数据库文件路径
-  DATA_DIR        数据目录（备份默认写到 <DATA_DIR>/backups）
-  BACKUP_KEEP     等价于 --keep`);
+配置来源（优先级由低到高）：
+  cert-monitor.yml 中的 mon_db_path / mon_data_dir / mon_backup_keep
+  MON_DB_PATH / MON_DATA_DIR / MON_BACKUP_KEEP 环境变量`);
 }
 
 function parseArgs(argv) {
@@ -75,14 +74,35 @@ function formatStamp(date) {
   return `${day}-${time}`;
 }
 
-/** 解析被备份的数据库文件路径 */
+/** 读取应用目录下的 cert-monitor.yml（扁平 mon_* 键值对，零依赖解析） */
+export function loadYamlConfig() {
+  const configPath = process.env.MON_CONFIG_FILE || path.join(repoRoot, 'cert-monitor.yml');
+  if (!fs.existsSync(configPath)) return {};
+  const result = {};
+  for (const line of fs.readFileSync(configPath, 'utf8').split(/\r?\n/)) {
+    const match = line.match(/^\s*(mon_[a-z0-9_]+)\s*:\s*(.*?)\s*$/);
+    if (!match) continue;
+    let value = match[2].trim();
+    if (value === '' || value.startsWith('#')) continue;
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    } else {
+      value = value.replace(/\s+#.*$/, '').trim();
+    }
+    result[match[1]] = value;
+  }
+  return result;
+}
+
+const yamlConfig = loadYamlConfig();
+
+/** 解析被备份的数据库文件路径：显式参数 > MON_* 环境变量 > yaml > 默认值 */
 function resolveDbPath(explicit) {
   if (explicit) return path.resolve(explicit);
-  if (process.env.DB_PATH) return path.resolve(process.env.DB_PATH);
-  const dataDir = process.env.DATA_DIR
-    ? path.resolve(process.env.DATA_DIR)
-    : path.join(repoRoot, 'data');
-  return path.join(dataDir, 'cert-monitor.db');
+  const dbPath = process.env.MON_DB_PATH || yamlConfig.mon_db_path;
+  if (dbPath) return path.resolve(dbPath);
+  const dataDir = process.env.MON_DATA_DIR || yamlConfig.mon_data_dir || path.join(repoRoot, 'data');
+  return path.join(path.resolve(dataDir), 'cert-monitor.db');
 }
 
 /**
@@ -166,13 +186,21 @@ function main() {
     return;
   }
 
-  const keepRaw = options.keep ?? Number.parseInt(process.env.BACKUP_KEEP ?? '', 10);
-  const keep = Number.isFinite(keepRaw) ? keepRaw : DEFAULT_KEEP;
+  const parseKeep = (raw) => {
+    if (raw === undefined || raw === '') return null;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+  const keep =
+    options.keep ??
+    parseKeep(process.env.MON_BACKUP_KEEP) ??
+    parseKeep(yamlConfig.mon_backup_keep) ??
+    DEFAULT_KEEP;
 
   const dbPath = resolveDbPath(options.dbPath);
   if (!fs.existsSync(dbPath)) {
     throw new Error(
-      `找不到数据库文件：${dbPath}（请检查 DB_PATH / DATA_DIR 配置，或先启动一次服务完成初始化）`,
+      `找不到数据库文件：${dbPath}（请检查 cert-monitor.yml 或 MON_DB_PATH / MON_DATA_DIR，或先启动一次服务完成初始化）`,
     );
   }
 

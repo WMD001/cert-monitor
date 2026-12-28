@@ -19,7 +19,7 @@ param(
   [int]$Keep = 14,
   # 备份输出路径，默认 <仓库>\data\backups\cert-monitor-<时间戳>.db
   [string]$Out = '',
-  # 被备份的数据库文件，默认取 DB_PATH / DATA_DIR，其次 <仓库>\data\cert-monitor.db
+  # 被备份的数据库文件，默认取 cert-monitor.yml / MON_DB_PATH / MON_DATA_DIR，其次 <应用目录>\data\cert-monitor.db
   [string]$DbPath = ''
 )
 

@@ -2,10 +2,11 @@
 # 把证书监控装成 systemd 服务。
 #
 # 本脚本**不复制应用代码**，只负责服务化：
-# 建服务用户、在应用目录生成 unit 与 env、授权数据目录、用 systemctl link 注册并启用服务。
+# 建服务用户、在应用目录生成 systemd unit 与 cert-monitor.yml、授权数据目录、
+# 用 systemctl link 注册并启用服务。
 # 应用代码请自行放到 APP_DIR（默认 /opt/cert-monitor）。
 #
-# 所有配置文件（env、systemd unit）与数据都保存在 APP_DIR 内；
+# 所有配置文件（cert-monitor.yml、systemd unit）与数据都保存在 APP_DIR 内；
 # /etc/systemd/system 下仅由 systemctl link/enable 建立指向应用目录 unit 的软链接。
 #
 # 用法：
@@ -17,19 +18,19 @@
 #   APP_DIR=/opt/cert-monitor     应用目录（必须在 /opt 或 /srv 下）
 #   SERVICE_USER=certmon          服务账户名
 #   SERVICE_HOME=/opt/cert-monitor 服务账户的家目录
-#   BACKUP_KEEP=14                 备份保留份数
+#   MON_BACKUP_KEEP=14             备份保留份数
 
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/cert-monitor}"
 SERVICE_USER="${SERVICE_USER:-certmon}"
 SERVICE_HOME="${SERVICE_HOME:-$APP_DIR}"
-ENV_FILE="$APP_DIR/cert-monitor.env"
+CONFIG_FILE="$APP_DIR/cert-monitor.yml"
 UNIT_DIR="$APP_DIR/systemd"
 UNIT_FILE="$UNIT_DIR/cert-monitor.service"
 BACKUP_UNIT_FILE="$UNIT_DIR/cert-monitor-backup.service"
 BACKUP_TIMER_FILE="$UNIT_DIR/cert-monitor-backup.timer"
-BACKUP_KEEP="${BACKUP_KEEP:-14}"
+MON_BACKUP_KEEP="${MON_BACKUP_KEEP:-14}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 WITH_TIMER=0
@@ -57,12 +58,12 @@ if [ "$UNINSTALL" -eq 1 ]; then
   echo "==> 停止并禁用服务"
   systemctl disable --now cert-monitor.service 2>/dev/null || true
   systemctl disable --now cert-monitor-backup.timer 2>/dev/null || true
-  echo "==> 解除 systemd 注册（应用目录内的 unit、env 与数据均保留）"
+  echo "==> 解除 systemd 注册（应用目录内的 unit、配置与数据均保留）"
   systemctl unlink cert-monitor.service 2>/dev/null || true
   systemctl unlink cert-monitor-backup.service 2>/dev/null || true
   systemctl unlink cert-monitor-backup.timer 2>/dev/null || true
   systemctl daemon-reload
-  echo "卸载完成。服务账户 $SERVICE_USER 与应用目录 $APP_DIR（unit、env、data）仍然保留，如需清理请手动删除。"
+  echo "卸载完成。服务账户 $SERVICE_USER 与应用目录 $APP_DIR（unit、cert-monitor.yml、data）仍然保留，如需清理请手动删除。"
   exit 0
 fi
 
@@ -137,35 +138,35 @@ mkdir -p "$APP_DIR/data"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR/data"
 chmod 750 "$APP_DIR/data"
 
-# ---------------------------------------------------------------- env 文件（保持在应用目录内）
-echo "==> 准备环境变量文件 $ENV_FILE"
-if [ -f "$ENV_FILE" ]; then
+# ---------------------------------------------------------------- 配置文件（保持在应用目录内）
+echo "==> 准备配置文件 $CONFIG_FILE"
+if [ -f "$CONFIG_FILE" ]; then
   echo "    已存在，保持配置并核对数据路径"
-  if ! grep -qFx "DATA_DIR=$APP_DIR/data" "$ENV_FILE"; then
-    if grep -qE '^DATA_DIR=' "$ENV_FILE"; then
-      sed -i "s|^DATA_DIR=.*|DATA_DIR=$APP_DIR/data|" "$ENV_FILE"
+  if ! grep -qE "^mon_data_dir:[[:space:]]*$APP_DIR/data[[:space:]]*$" "$CONFIG_FILE"; then
+    if grep -qE '^mon_data_dir:' "$CONFIG_FILE"; then
+      sed -i "s|^mon_data_dir:.*|mon_data_dir: $APP_DIR/data|" "$CONFIG_FILE"
     else
-      printf 'DATA_DIR=%s/data\n' "$APP_DIR" >> "$ENV_FILE"
+      printf 'mon_data_dir: %s/data\n' "$APP_DIR" >> "$CONFIG_FILE"
     fi
-    echo "    已将 DATA_DIR 修正为 $APP_DIR/data"
+    echo "    已将 mon_data_dir 修正为 $APP_DIR/data"
   fi
-  # 禁止 DB_PATH 指向应用目录外（避免数据库被写到其他位置）
-  if grep -qE '^DB_PATH=' "$ENV_FILE" && ! grep -qE "^DB_PATH=$APP_DIR/" "$ENV_FILE"; then
-    sed -i '/^DB_PATH=/d' "$ENV_FILE"
-    echo "    已移除指向应用目录外的 DB_PATH 覆盖"
+  # 禁止 mon_db_path 指向应用目录外（避免数据库被写到其他位置）
+  if grep -qE '^mon_db_path:' "$CONFIG_FILE" && ! grep -qE "^mon_db_path:[[:space:]]*$APP_DIR/" "$CONFIG_FILE"; then
+    sed -i '/^mon_db_path:/d' "$CONFIG_FILE"
+    echo "    已移除指向应用目录外的 mon_db_path"
   fi
 else
-  sed "s|^DATA_DIR=.*|DATA_DIR=$APP_DIR/data|" "$SCRIPT_DIR/cert-monitor.env.example" > "$ENV_FILE"
-  echo "    已生成（请按需修改 HOST / PORT / BASE_URL）"
+  sed "s|^mon_data_dir:.*|mon_data_dir: $APP_DIR/data|" "$SCRIPT_DIR/cert-monitor.yml.example" > "$CONFIG_FILE"
+  echo "    已生成（请按需修改 mon_host / mon_port / mon_base_url）"
 fi
-chmod 640 "$ENV_FILE"
-chown root:"$SERVICE_USER" "$ENV_FILE"
+chmod 640 "$CONFIG_FILE"
+chown root:"$SERVICE_USER" "$CONFIG_FILE"
 
 # ---------------------------------------------------------------- unit（生成在应用目录内）
 echo "==> 在应用目录生成 systemd unit：$UNIT_DIR"
 mkdir -p "$UNIT_DIR"
 
-# 统一改写：应用目录、node 路径、服务账户、env 文件路径
+# 统一改写：应用目录、node 路径、服务账户、备份保留份数
 render_unit() {
   local src="$1" dst="$2"
   # node 路径带空格时必须加引号，否则 systemd 解析 ExecStart 会断
@@ -175,10 +176,9 @@ render_unit() {
   esac
   sed -e "s#/opt/cert-monitor#$APP_DIR#g" \
       -e "s#^ExecStart=/usr/bin/node#ExecStart=$exec_node#" \
-      -e "s#^EnvironmentFile=.*#EnvironmentFile=$ENV_FILE#" \
       -e "s#^User=certmon#User=$SERVICE_USER#" \
       -e "s#^Group=certmon#Group=$SERVICE_USER#" \
-      -e "s#--keep 14#--keep $BACKUP_KEEP#" \
+      -e "s#--keep 14#--keep $MON_BACKUP_KEEP#" \
       "$src" > "$dst"
   chmod 644 "$dst"
 }
@@ -222,4 +222,4 @@ echo "  systemctl restart cert-monitor.service     重启"
 echo "  journalctl -u cert-monitor.service -f      看实时日志"
 echo "  journalctl -u cert-monitor.service -p err  只看错误"
 echo "  systemctl list-timers cert-monitor-backup.timer  看备份定时任务"
-echo "  改配置：vi $ENV_FILE（或 vi $UNIT_FILE）后 systemctl restart cert-monitor.service"
+echo "  改配置：vi $CONFIG_FILE（或 vi $UNIT_FILE）后 systemctl restart cert-monitor.service"

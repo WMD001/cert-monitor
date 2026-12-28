@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 从 systemd 中卸载 cert-monitor 服务（适用于 install-service.sh 安装的实例）。
 #
-# 默认解除 systemd 注册，保留应用目录内的 unit、env 配置、服务账户与数据目录
+# 默认解除 systemd 注册，保留应用目录内的 unit、cert-monitor.yml、服务账户与数据目录
 # （含数据库与备份），避免误删监控数据；需要彻底清理时按提示手动删除。
 #
 # 用法：
@@ -31,5 +31,5 @@ systemctl unlink cert-monitor.service 2>/dev/null || true
 
 systemctl daemon-reload
 echo
-echo "卸载完成。应用目录 $APP_DIR（含 systemd/ unit、env 配置与 data 数据目录）及服务账户已保留。"
+echo "卸载完成。应用目录 $APP_DIR（含 systemd/ unit、cert-monitor.yml 与 data 数据目录）及服务账户已保留。"
 echo "如需彻底清除，请手动删除应用目录与服务账户。"

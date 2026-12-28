@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Linux 服务安装脚本（适用于发布压缩包解压后的目录，不联网拉取任何内容）。
 #
-# 把压缩包内的 Linux 二进制、前端静态资源、env 配置、systemd unit 与数据目录
-# 全部安装到 APP_DIR，并用 systemctl link 指向应用目录内的 unit 启用服务。
+# 把当前架构压缩包内的 Linux 二进制、前端静态资源、cert-monitor.yml、
+# systemd unit 与数据目录全部安装到 APP_DIR，并用 systemctl link 指向
+# 应用目录内的 unit 启用服务。
 # /etc/systemd/system 下仅由 systemctl 建立指向应用目录 unit 的软链接。
 # 运行时只需操作系统，不依赖 Node.js / Go / gcc。
 #
@@ -22,7 +23,7 @@ SERVICE_USER="${SERVICE_USER:-certmon}"
 ALLOWED_APP_DIR_PREFIXES="${ALLOWED_APP_DIR_PREFIXES:-/opt /srv}"
 UNIT_DIR="$APP_DIR/systemd"
 UNIT_FILE="$UNIT_DIR/cert-monitor.service"
-ENV_FILE="$APP_DIR/cert-monitor.env"
+CONFIG_FILE="$APP_DIR/cert-monitor.yml"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -46,15 +47,15 @@ if [ "$DIR_OK" -ne 1 ]; then
   exit 1
 fi
 
-# 按 CPU 架构选择对应的 Linux 二进制
+# 校验本机架构与包内二进制一致（amd64 与 arm64 分别打包）
 case "$(uname -m)" in
-  x86_64|amd64) BIN_ARCH=amd64 ;;
-  aarch64|arm64) BIN_ARCH=arm64 ;;
+  x86_64|amd64) EXPECTED_ARCH=amd64 ;;
+  aarch64|arm64) EXPECTED_ARCH=arm64 ;;
   *)
-    echo "不支持的 CPU 架构：$(uname -m)（发布包仅包含 amd64 / arm64）" >&2
+    echo "不支持的 CPU 架构：$(uname -m)（发布包仅提供 amd64 / arm64）" >&2
     exit 1 ;;
 esac
-SRC_BIN="$SCRIPT_DIR/bin/cert-monitor-$BIN_ARCH"
+SRC_BIN="$SCRIPT_DIR/bin/cert-monitor"
 if [ ! -f "$SRC_BIN" ]; then
   echo "缺少二进制：$SRC_BIN" >&2
   exit 1
@@ -63,16 +64,25 @@ if [ ! -f "$SCRIPT_DIR/web/dist/index.html" ]; then
   echo "缺少前端产物：$SCRIPT_DIR/web/dist/index.html" >&2
   exit 1
 fi
-if [ ! -f "$SCRIPT_DIR/cert-monitor.env.example" ]; then
-  echo "缺少配置模板：$SCRIPT_DIR/cert-monitor.env.example" >&2
+if [ ! -f "$SCRIPT_DIR/cert-monitor.yml.example" ]; then
+  echo "缺少配置模板：$SCRIPT_DIR/cert-monitor.yml.example" >&2
   exit 1
 fi
 if ! head -c 4 "$SRC_BIN" | grep -q $'\x7fELF'; then
   echo "二进制格式不是 Linux ELF：$SRC_BIN" >&2
   exit 1
 fi
+if command -v readelf >/dev/null 2>&1; then
+  MACHINE="$(readelf -h "$SRC_BIN" 2>/dev/null | sed -n 's/.*Machine:[[:space:]]*//p' | head -n 1)"
+  case "$EXPECTED_ARCH:$MACHINE" in
+    amd64:*X86-64*|amd64:*Advanced*|arm64:*AArch64*) ;;
+    *)
+      echo "包内二进制架构（$MACHINE）与本机（$EXPECTED_ARCH）不符，请下载 $EXPECTED_ARCH 对应的发布包" >&2
+      exit 1 ;;
+  esac
+fi
 
-echo "==> 安装目录 $APP_DIR（$BIN_ARCH）"
+echo "==> 安装目录 $APP_DIR（$EXPECTED_ARCH）"
 mkdir -p "$APP_DIR/server/bin" "$APP_DIR/web" "$APP_DIR/data"
 
 # 停止旧服务再覆盖文件，避免正在运行的二进制被替换
@@ -95,29 +105,29 @@ fi
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR/data"
 chmod 750 "$APP_DIR/data"
 
-# ---------------------------------------------------------------- env 文件（保持在应用目录内）
-echo "==> 准备环境变量文件 $ENV_FILE"
-if [ -f "$ENV_FILE" ]; then
+# ---------------------------------------------------------------- 配置文件（保持在应用目录内）
+echo "==> 准备配置文件 $CONFIG_FILE"
+if [ -f "$CONFIG_FILE" ]; then
   echo "    已存在，保持配置并核对数据路径"
-  if ! grep -qFx "DATA_DIR=$APP_DIR/data" "$ENV_FILE"; then
-    if grep -qE '^DATA_DIR=' "$ENV_FILE"; then
-      sed -i "s|^DATA_DIR=.*|DATA_DIR=$APP_DIR/data|" "$ENV_FILE"
+  if ! grep -qE "^mon_data_dir:[[:space:]]*$APP_DIR/data[[:space:]]*$" "$CONFIG_FILE"; then
+    if grep -qE '^mon_data_dir:' "$CONFIG_FILE"; then
+      sed -i "s|^mon_data_dir:.*|mon_data_dir: $APP_DIR/data|" "$CONFIG_FILE"
     else
-      printf 'DATA_DIR=%s/data\n' "$APP_DIR" >> "$ENV_FILE"
+      printf 'mon_data_dir: %s/data\n' "$APP_DIR" >> "$CONFIG_FILE"
     fi
-    echo "    已将 DATA_DIR 修正为 $APP_DIR/data"
+    echo "    已将 mon_data_dir 修正为 $APP_DIR/data"
   fi
-  # 禁止 DB_PATH 指向应用目录外（避免数据库被写到其他位置）
-  if grep -qE '^DB_PATH=' "$ENV_FILE" && ! grep -qE "^DB_PATH=$APP_DIR/" "$ENV_FILE"; then
-    sed -i '/^DB_PATH=/d' "$ENV_FILE"
-    echo "    已移除指向应用目录外的 DB_PATH 覆盖"
+  # 禁止 mon_db_path 指向应用目录外（避免数据库被写到其他位置）
+  if grep -qE '^mon_db_path:' "$CONFIG_FILE" && ! grep -qE "^mon_db_path:[[:space:]]*$APP_DIR/" "$CONFIG_FILE"; then
+    sed -i '/^mon_db_path:/d' "$CONFIG_FILE"
+    echo "    已移除指向应用目录外的 mon_db_path"
   fi
 else
-  sed "s|^DATA_DIR=.*|DATA_DIR=$APP_DIR/data|" "$SCRIPT_DIR/cert-monitor.env.example" > "$ENV_FILE"
-  echo "    已生成（按需修改 HOST / PORT / BASE_URL 后重启服务）"
+  sed "s|^mon_data_dir:.*|mon_data_dir: $APP_DIR/data|" "$SCRIPT_DIR/cert-monitor.yml.example" > "$CONFIG_FILE"
+  echo "    已生成（按需修改 mon_host / mon_port / mon_base_url 后重启服务）"
 fi
-chmod 640 "$ENV_FILE"
-chown root:"$SERVICE_USER" "$ENV_FILE"
+chmod 640 "$CONFIG_FILE"
+chown root:"$SERVICE_USER" "$CONFIG_FILE"
 
 # ---------------------------------------------------------------- systemd unit（生成在应用目录内）
 echo "==> 在应用目录生成 systemd unit：$UNIT_DIR"
@@ -138,7 +148,7 @@ Type=simple
 User=$SERVICE_USER
 Group=$SERVICE_USER
 WorkingDirectory=$APP_DIR
-EnvironmentFile=$ENV_FILE
+Environment=MON_CONFIG_FILE=$CONFIG_FILE
 ExecStart=$EXEC_START
 
 Restart=always
@@ -184,5 +194,5 @@ echo "完成。常用命令："
 echo "  systemctl status cert-monitor.service      查看状态"
 echo "  systemctl restart cert-monitor.service     重启"
 echo "  journalctl -u cert-monitor.service -f      看实时日志"
-echo "  改配置：vi $ENV_FILE（或 vi $UNIT_FILE）后 systemctl restart cert-monitor.service"
-echo "  卸载：sudo ./uninstall-service.sh"
+echo "  改配置：vi $CONFIG_FILE（或 vi $UNIT_FILE）后 systemctl restart cert-monitor.service"
+echo "  卸载：sudo APP_DIR=$APP_DIR ./uninstall-service.sh"

@@ -23,9 +23,11 @@ import path from 'node:path';
 import process from 'node:process';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { loadYamlConfig } from './backup.mjs';
 
 const scriptDir = import.meta.dirname;
 const repoRoot = path.resolve(scriptDir, '..');
+const yamlConfig = loadYamlConfig();
 
 /** 重启退避：首次 10 秒，之后翻倍，最大 5 分钟 */
 const BACKOFF_START_MS = 10_000;
@@ -73,9 +75,10 @@ function parseArgs(argv) {
   return options;
 }
 
-/** 数据目录：DATA_DIR 可覆盖，默认 <仓库>/data */
+/** 数据目录：MON_DATA_DIR > cert-monitor.yml > 默认 <仓库>/data */
 function resolveDataDir() {
-  return process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(repoRoot, 'data');
+  const configured = process.env.MON_DATA_DIR || yamlConfig.mon_data_dir;
+  return configured ? path.resolve(configured) : path.join(repoRoot, 'data');
 }
 
 /** 本地日期字符串 YYYY-MM-DD */
@@ -376,7 +379,9 @@ async function main() {
     return;
   }
 
-  const keepRaw = options.logKeepDays ?? Number.parseInt(process.env.LOG_KEEP_DAYS ?? '', 10);
+  const keepRaw =
+    options.logKeepDays ??
+    Number.parseInt(process.env.MON_LOG_KEEP_DAYS ?? yamlConfig.mon_log_keep_days ?? '', 10);
   const logKeepDays = Number.isFinite(keepRaw) ? keepRaw : DEFAULT_LOG_KEEP_DAYS;
 
   const dataDir = resolveDataDir();

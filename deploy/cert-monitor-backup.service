@@ -9,7 +9,7 @@ Type=oneshot
 User=certmon
 Group=certmon
 WorkingDirectory=/opt/cert-monitor
-EnvironmentFile=/opt/cert-monitor/cert-monitor.env
+Environment=MON_CONFIG_FILE=/opt/cert-monitor/cert-monitor.yml
 
 ExecStart=/usr/bin/node /opt/cert-monitor/scripts/backup.mjs --keep 14
 

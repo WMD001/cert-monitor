@@ -30,7 +30,7 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-LOG_KEEP_DAYS=30
+MON_LOG_KEEP_DAYS="${MON_LOG_KEEP_DAYS:-30}"
 MODE=""
 
 while [ $# -gt 0 ]; do
@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
     --status) MODE="--status"; shift ;;
     --log-keep-days)
       if [ $# -lt 2 ]; then echo "参数 --log-keep-days 缺少取值" >&2; exit 1; fi
-      LOG_KEEP_DAYS="$2"; shift 2 ;;
+      MON_LOG_KEEP_DAYS="$2"; shift 2 ;;
     -h|--help)
       echo "用法：$0 [--detach|--stop|--status] [--log-keep-days 天]"
       exit 0 ;;
@@ -50,4 +50,4 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-exec node "$RUN_SCRIPT" --log-keep-days "$LOG_KEEP_DAYS" $MODE
+exec node "$RUN_SCRIPT" --log-keep-days "$MON_LOG_KEEP_DAYS" $MODE
