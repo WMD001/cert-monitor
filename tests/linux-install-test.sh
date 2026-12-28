@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Linux 一键安装脚本的自动化测试（不依赖 systemd、不需要 root、不需要联网）。
+# Linux 服务化脚本的自动化测试（不依赖 systemd、不需要 root、不需要联网）。
 #
 # 做法：把 systemctl / id / useradd / journalctl / chown 换成桩，
 # 然后验证 install-systemd.sh 的分支判断、unit 文件渲染内容与 systemctl 调用顺序，
-# 以及 install.sh 的命令行参数分支。
+# 并校验部署脚本不会自动从网络下载工具链或依赖。
 #
 # 用法：
 #   bash tests/linux-install-test.sh
-#   GITHUB_TOKEN=<token> bash tests/linux-install-test.sh   # 额外测私有仓库克隆
 #
 # 退出码：0 = 全通过，1 = 有失败
 
@@ -92,7 +91,7 @@ cp "$REPO_ROOT/scripts/backup.mjs" "$APP_DIR/scripts/"
 
 echo
 echo "[1] shell 语法检查"
-for f in install.sh deploy/install-systemd.sh deploy/install-service.sh deploy/uninstall-service.sh scripts/run-server.sh scripts/backup.sh; do
+for f in deploy/install-systemd.sh deploy/install-service.sh deploy/uninstall-service.sh scripts/run-server.sh scripts/backup.sh; do
   if bash -n "$REPO_ROOT/$f" 2>/dev/null; then pass "$f 语法正确"; else fail "$f 有语法错误"; fi
 done
 
@@ -130,50 +129,18 @@ contains "调用了 is-active 检查" "$CALLS" "systemctl is-active --quiet cert
 contains "启用了备份 timer" "$CALLS" "systemctl enable --now cert-monitor-backup.timer"
 contains "建了服务账户" "$CALLS" "useradd --system"
 
-# ---------------------------------------------------------------- 3. install.sh 参数分支
+# ---------------------------------------------------------------- 3. 禁止自动拉取源码之外的东西
 
 echo
-echo "[3] install.sh 命令行分支"
+echo "[3] 部署脚本不包含自动下载动作"
 
-expect_fail() {
-  local label="$1"; shift
-  "$@" >/dev/null 2>&1
-  if [ $? -ne 0 ]; then pass "$label 正确报错"; else fail "$label 应该失败却成功了"; fi
-}
-
-cd "$REPO_ROOT"
-expect_fail "未知参数" bash install.sh --bogus
-expect_fail "端口不是数字" bash install.sh --port abc
-expect_fail "--dir 缺少取值" bash install.sh --dir
-expect_fail "systemd 目录不在允许前缀下" bash install.sh --systemd --dir /home/someone/cert-monitor
-expect_fail "systemd 目录在 /root 下" bash install.sh --systemd --dir /root/cert-monitor
-
-if bash install.sh --help >/dev/null 2>&1; then pass "--help 正常输出"; else fail "--help 失败了"; fi
-if bash install.sh --help 2>/dev/null | grep -q 'sudo bash install.sh'; then
-  pass "--help 里写了 root 用法"
-else
-  fail "--help 里没写 root 用法"
-fi
-
-# ---------------------------------------------------------------- 4. 私有仓库克隆（可选）
-
-echo
-echo "[4] 私有仓库带 token 克隆"
-TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
-if [ -z "$TOKEN" ]; then
-  echo "  SKIP  没有 GITHUB_TOKEN / GH_TOKEN，跳过"
-else
-  CLONE_DIR="$SANDBOX/cloned"
-  mkdir -p "$SANDBOX/empty"
-  if (cd "$SANDBOX/empty" && bash "$REPO_ROOT/install.sh" --no-start --no-systemd \
-        --dir "$CLONE_DIR" --token "$TOKEN" >/dev/null 2>&1); then
-    pass "带 token 克隆成功"
-    [ -d "$CLONE_DIR/.git" ] && pass "克隆保留了 .git（便于后续 git pull 升级）" \
-      || fail "克隆没有保留 .git"
+for f in deploy/install-systemd.sh deploy/install-service.sh deploy/uninstall-service.sh scripts/run-server.sh; do
+  if grep -vE '^[[:space:]]*(#|echo)' "$REPO_ROOT/$f" | grep -qE '(^|[^[:alnum:]_])(curl|wget|apt-get|apt|dnf|yum|apk|pacman|zypper|npm|go install|Invoke-WebRequest|irm)([^[:alnum:]_]|$)'; then
+    fail "$f 含自动安装/下载命令"
   else
-    fail "带 token 克隆失败"
+    pass "$f 不自动下载工具链或依赖"
   fi
-fi
+done
 
 # ---------------------------------------------------------------- 汇总
 
