@@ -53,7 +53,7 @@ if (!version) {
   console.error(
     '错误：未找到 go 命令。\n' +
       `构建后端需要 Go ${MIN_GO_VERSION} 或更高版本。\n` +
-      '安装方式：https://go.dev/dl/ （Linux 下 install.sh 会自动安装）',
+      '安装方式：https://go.dev/dl/ （需手动安装，构建脚本不会自动下载）',
   );
   process.exit(1);
 }

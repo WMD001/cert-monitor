@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux 一键安装脚本（适用于发布压缩包解压后的目录）。
+# Linux 服务安装脚本（适用于发布压缩包解压后的目录，不联网拉取任何内容）。
 #
 # 把压缩包内的 Linux 二进制、前端静态资源、env 配置与数据目录全部安装到 APP_DIR，
 # 仅在 /etc/systemd/system 写入 systemd unit（systemctl 接管的必需位置），
