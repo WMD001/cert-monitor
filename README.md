@@ -58,24 +58,25 @@
 
 | 层    | 选型                           | 说明                                   |
 | ---- | ---------------------------- | ------------------------------------ |
-| 后端   | Go 1.23+（标准库 `net/http`）     | 单二进制，运行时零外部依赖                        |
+| 后端   | Go 1.23+（标准库 `net/http`）     | 单二进制，含 HTTP 服务、定时检测与数据库备份子命令     |
 | 数据库  | `modernc.org/sqlite`         | 纯 Go 实现的 SQLite 驱动，**不需要 CGO / gcc** |
+| 配置   | `gopkg.in/yaml.v3`           | YAML 配置解析                              |
 | 证书解析 | `crypto/tls` + `crypto/x509` | 标准库完成链构建与指纹校验                        |
 | 前端   | React 19 + Vite 8            | TypeScript，无 UI 框架依赖                 |
 | 通知   | `net/smtp` + `net/http`      | 标准库实现 SMTP 认证与 Webhook 签名            |
 
-- 后端仅有一个外部 Go 依赖（`modernc.org/sqlite`），其余全部使用标准库；开发环境用 Go 1.26.1 验证。
-- **运行时不需要 Node.js**：前端构建产物 `web/dist` 由后端进程同源托管（默认端口 `7071`）。
-- **构建与备份需要 Node.js >= 22.13.0**：用于 Vite 构建前端、前端单测与 `scripts/backup.mjs`（使用 `node:sqlite`）。
+- 后端仅有两个外部 Go 依赖（`modernc.org/sqlite` 与 `gopkg.in/yaml.v3`），其余全部使用标准库；开发环境用 Go 1.26.1 验证。
+- **运行时不需要 Node.js**：服务、定时备份均由 Go 单二进制提供；前端构建产物 `web/dist` 由后端进程同源托管（默认端口 `7071`）。
+- **构建前端需要 Node.js >= 22.13.0**：仅用于 `web/` 的 Vite 构建与前端单测；后端构建由 `scripts/build-server.sh` / `.ps1` 调用 Go 完成。
 
 ---
 
 ## 3. 目录结构
 
 ```
-monitor/
+cert-monitor/
 ├── server/                      后端（Go，单二进制）
-│   ├── cmd/cert-monitor/         程序入口
+│   ├── cmd/cert-monitor/         程序入口与 backup 子命令
 │   └── internal/
 │       ├── collector/            TLS 采集 + 证书链校验（tls.go / oid.go）
 │       ├── config/               YAML + MON_* 环境变量配置
@@ -97,9 +98,9 @@ monitor/
 │   ├── cert-monitor.service      主服务 unit 模板
 │   ├── cert-monitor-backup.service / .timer   每日备份定时任务
 │   └── cert-monitor.yml.example  YAML 配置模板
-├── scripts/                     构建后端、备份、守护启动、Windows 开机自启
+├── scripts/                     构建后端、备份与启动包装脚本、Windows 开机自启
 ├── tests/                       Linux 部署脚本沙箱自测
-├── package.json                 npm workspaces 脚本入口（仅 web 工作区）
+├── NODE_MIGRATION_TODO.md        Node 后端脚本清理与改造清单
 ├── README.md / DEPLOY.md        使用说明与部署手册
 └── dist/release/                本地打包的 Linux Release 产物（不纳入版本控制）
 ```
@@ -108,24 +109,24 @@ monitor/
 
 ## 4. 本地开发
 
-前置：Go >= 1.23、Node.js >= 22.13.0。
+前置：Go >= 1.23、Node.js >= 22.13.0（仅前端构建需要）。
 
 ```bash
-npm ci                  # 安装前端构建与测试依赖（后端用 go mod 管理）
+# 后端
+./scripts/build-server.sh                  # 构建 server/bin/cert-monitor（Windows: .\scripts\build-server.ps1）
+go -C server run ./cmd/cert-monitor        # 开发模式启动后端 :7071
+go -C server test ./...                    # 后端单测
+go -C server vet ./...                     # 后端静态检查
+./server/bin/cert-monitor backup           # 手动生成数据库备份
 
-npm run dev             # 开发模式：后端 :7071 + 前端 :5173（Vite 代理 /api）
-npm run build           # 构建：server/bin/cert-monitor 与 web/dist
-npm start               # 生产运行：单进程同时提供 API 与前端页面
-
-npm test                # Go 全包单测 + 前端单测
-npm run typecheck       # go vet + tsc 类型检查
+# 前端（独立 npm 项目）
+cd web && npm ci && npm run dev            # 开发模式 :5173（Vite 代理 /api）
+cd web && npm run build                    # 构建 web/dist
+cd web && npm test && npm run typecheck    # 前端单测与类型检查
 ```
 
-只跑其中一部分：`npm run dev:server`（`go -C server run ./cmd/cert-monitor`）、  
-`npm run build:server`（`node scripts/build-server.mjs`）、  
-`npm run build --workspace web`（仅前端）。
-
-启动后访问 <http://127.0.0.1:7071>。
+构建后端与前端产物后，执行 `./scripts/run-server.sh` 或直接运行 `./server/bin/cert-monitor`，  
+单进程同时提供 API、定时检测与前端页面，访问 <http://127.0.0.1:7071>。
 
 ---
 
@@ -133,11 +134,11 @@ npm run typecheck       # go vet + tsc 类型检查
 
 ### 源码部署（systemd）
 
-1. 在已安装 Go >= 1.23 与 Node.js >= 22.13.0 的机器上构建：
+1. 在构建机上准备 Go >= 1.23 与 Node.js >= 22.13.0（仅前端构建需要），分别构建后端与前端：
 
 ```bash
-npm ci
-npm run build
+./scripts/build-server.sh
+(cd web && npm ci && npm run build)
 ```
 
 1. 在服务器上克隆源码、放入构建产物、注册服务：
@@ -197,7 +198,7 @@ bash tests/linux-install-test.sh
 
 ### Windows 本机运行
 
-在已预装 Go / Node.js 的 Windows 机器上 clone 源码，按「本地开发」构建并 `npm start`；  
+在已预装 Go / Node.js 的 Windows 机器上 clone 源码，按「本地开发」构建并运行 `.\scripts\run-server.ps1`；  
 登录时自启可用 `scripts/install-task.ps1`（详见 [DEPLOY.md](DEPLOY.md)）。
 
 ---
@@ -320,10 +321,11 @@ systemd 部署时 unit 通过 `MON_CONFIG_FILE` 指向应用目录内的 YAML；
 | `mon_retention_cleanup_interval_ms` / `MON_…` | `21600000`               | 清理任务间隔（6 小时）                                           |
 | `mon_base_url` / `MON_BASE_URL`           | 空                            | 对外站点根地址，用于在通知消息里附带回链                                   |
 | `mon_log_level` / `MON_LOG_LEVEL`         | `info`                       | `fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent` |
-| `mon_backup_keep` / `MON_BACKUP_KEEP`     | `14`                         | 备份脚本保留份数（systemd timer 亦可通过 `--keep` 指定）             |
+| `mon_backup_keep` / `MON_BACKUP_KEEP`     | `14`                         | `cert-monitor backup` 保留份数（systemd timer 与包装脚本均生效，`--keep` 可单次覆盖） |
+| `mon_web_dist` / `MON_WEB_DIST`           | `<仓库>/web/dist`             | 前端静态产物目录，存在时由后端同源托管                                     |
 
 构建前端时另有 `BASE_PATH`（默认 `/`）与 `VITE_API_BASE`（默认 `/api`）两个 Vite 变量，
-仅在 `npm run build` 阶段生效，不属于运行时配置。
+仅在 `web/` 下 `npm run build` 阶段生效，不属于运行时配置。
 
 ---
 

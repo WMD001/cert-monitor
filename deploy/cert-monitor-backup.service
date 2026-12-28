@@ -11,7 +11,7 @@ Group=certmon
 WorkingDirectory=/opt/cert-monitor
 Environment=MON_CONFIG_FILE=/opt/cert-monitor/cert-monitor.yml
 
-ExecStart=/usr/bin/node /opt/cert-monitor/scripts/backup.mjs --keep 14
+ExecStart=/opt/cert-monitor/server/bin/cert-monitor backup
 
 # 备份只读线上库，唯一的写入目标是 data/backups
 NoNewPrivileges=true

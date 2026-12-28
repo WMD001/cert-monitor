@@ -43,6 +43,9 @@ func TestDefaults(t *testing.T) {
 	if cfg.ConfigFile != "" {
 		t.Fatalf("未指定配置文件时应为空，实际：%s", cfg.ConfigFile)
 	}
+	if cfg.BackupKeep != 14 {
+		t.Fatalf("备份保留份数默认应为 14，实际：%d", cfg.BackupKeep)
+	}
 }
 
 func TestYAML覆盖默认值(t *testing.T) {
@@ -55,6 +58,7 @@ mon_allow_private_targets: false
 mon_cors_origins: "https://a.example, https://b.example"
 mon_retention_events_days: 45
 mon_email_timeout_ms: 2000
+mon_backup_keep: 30
 `)
 	cfg, err := Load(path)
 	if err != nil {
@@ -63,7 +67,7 @@ mon_email_timeout_ms: 2000
 	if cfg.Host != "0.0.0.0" || cfg.Port != 8080 || cfg.LogLevel != "warn" {
 		t.Fatalf("YAML 覆盖失败：%+v", cfg)
 	}
-	if cfg.Security.AllowPrivateTargets || cfg.Notifier.EmailTimeoutMs != 2000 || cfg.Retention.EventsDays != 45 {
+	if cfg.Security.AllowPrivateTargets || cfg.Notifier.EmailTimeoutMs != 2000 || cfg.Retention.EventsDays != 45 || cfg.BackupKeep != 30 {
 		t.Fatalf("YAML 覆盖其他字段失败：%+v", cfg)
 	}
 	if !reflect.DeepEqual(cfg.Security.CorsOrigins, []string{"https://a.example", "https://b.example"}) {
@@ -90,6 +94,7 @@ mon:
 	// 嵌套 map 展开；列表形式仅做展平，未知键被忽略
 	t.Setenv("MON_PORT", "7072")
 	t.Setenv("MON_RETENTION_EVENTS_DAYS", "60")
+	t.Setenv("MON_BACKUP_KEEP", "7")
 	t.Setenv("PORT", "1111") // 无前缀变量不应生效
 	cfg, err := Load(path)
 	if err != nil {
@@ -103,6 +108,9 @@ mon:
 	}
 	if cfg.Retention.EventsDays != 60 {
 		t.Fatalf("MON_RETENTION_EVENTS_DAYS 未覆盖默认值：%d", cfg.Retention.EventsDays)
+	}
+	if cfg.BackupKeep != 7 {
+		t.Fatalf("MON_BACKUP_KEEP 未覆盖默认值：%d", cfg.BackupKeep)
 	}
 }
 

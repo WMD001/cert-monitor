@@ -18,7 +18,7 @@
 #   APP_DIR=/opt/cert-monitor     应用目录（必须在 /opt 或 /srv 下）
 #   SERVICE_USER=certmon          服务账户名
 #   SERVICE_HOME=/opt/cert-monitor 服务账户的家目录
-#   MON_BACKUP_KEEP=14             备份保留份数
+#   MON_BACKUP_KEEP=14             生成配置时写入的备份保留份数（mon_backup_keep）
 
 set -euo pipefail
 
@@ -69,27 +69,7 @@ fi
 
 # ---------------------------------------------------------------- 前置检查
 echo "==> 检查运行环境"
-# 服务本体是编译好的 Go 可执行文件，运行时不依赖 node；
-# 但备份脚本 scripts/backup.mjs 用的是 node:sqlite，所以 node 仍然要装。
-if ! command -v node >/dev/null 2>&1; then
-  echo "未找到 node，请先安装 Node.js（要求 >= 22.13.0，备份脚本用的 node:sqlite 从该版本起无需额外 flag）" >&2
-  exit 1
-fi
-
-NODE_VERSION="$(node --version)"
-NODE_MAJOR="${NODE_VERSION#v}"
-NODE_MAJOR="${NODE_MAJOR%%.*}"
-NODE_MINOR="$(node -p 'process.versions.node.split(".")[1]')"
-if [ "$NODE_MAJOR" -lt 22 ] || { [ "$NODE_MAJOR" -eq 22 ] && [ "$NODE_MINOR" -lt 13 ]; }; then
-  echo "Node 版本过低：$NODE_VERSION，需要 >= 22.13.0（node:sqlite 在更低版本还需要 --experimental-sqlite 标志）" >&2
-  exit 1
-fi
-echo "    Node $NODE_VERSION"
-
-# node 的真实路径要写进 unit 的 ExecStart（nvm 装的话不在 /usr/bin）
-NODE_BIN="$(command -v node)"
-echo "    node 路径：$NODE_BIN"
-
+# 服务与备份都由 Go 单二进制提供，运行时不依赖 Node.js / Go / gcc。
 if ! command -v systemctl >/dev/null 2>&1; then
   echo "未找到 systemctl，这套脚本面向 systemd 发行版（Debian/Ubuntu/RHEL 等）" >&2
   exit 1
@@ -118,7 +98,7 @@ fi
 for artifact in "server/bin/cert-monitor" "web/dist/index.html"; do
   if [ ! -f "$APP_DIR/$artifact" ]; then
     echo "缺少构建产物：$APP_DIR/$artifact" >&2
-    echo "请先在 $APP_DIR 执行：npm install && npm run build" >&2
+    echo "请先在构建机编译后端与前端（scripts/build-server.sh 与 web/ 下 npm ci && npm run build），再把产物放到 $APP_DIR" >&2
     exit 1
   fi
 done
@@ -157,6 +137,14 @@ if [ -f "$CONFIG_FILE" ]; then
   fi
 else
   sed "s|^mon_data_dir:.*|mon_data_dir: $APP_DIR/data|" "$SCRIPT_DIR/cert-monitor.yml.example" > "$CONFIG_FILE"
+  # 安装时通过 MON_BACKUP_KEEP 指定了保留份数时，写入生成的配置
+  if [ -n "${MON_BACKUP_KEEP+x}" ]; then
+    if grep -qE '^#?[[:space:]]*mon_backup_keep:' "$CONFIG_FILE"; then
+      sed -i -E "s|^#?[[:space:]]*mon_backup_keep:.*|mon_backup_keep: $MON_BACKUP_KEEP|" "$CONFIG_FILE"
+    else
+      printf 'mon_backup_keep: %s\n' "$MON_BACKUP_KEEP" >> "$CONFIG_FILE"
+    fi
+  fi
   echo "    已生成（请按需修改 mon_host / mon_port / mon_base_url）"
 fi
 chmod 640 "$CONFIG_FILE"
@@ -166,19 +154,12 @@ chown root:"$SERVICE_USER" "$CONFIG_FILE"
 echo "==> 在应用目录生成 systemd unit：$UNIT_DIR"
 mkdir -p "$UNIT_DIR"
 
-# 统一改写：应用目录、node 路径、服务账户、备份保留份数
+# 统一改写：应用目录与服务账户；备份保留份数由 cert-monitor.yml 中的 mon_backup_keep 控制
 render_unit() {
   local src="$1" dst="$2"
-  # node 路径带空格时必须加引号，否则 systemd 解析 ExecStart 会断
-  local exec_node="$NODE_BIN"
-  case "$exec_node" in
-    *" "*) exec_node="\"$exec_node\"" ;;
-  esac
   sed -e "s#/opt/cert-monitor#$APP_DIR#g" \
-      -e "s#^ExecStart=/usr/bin/node#ExecStart=$exec_node#" \
       -e "s#^User=certmon#User=$SERVICE_USER#" \
       -e "s#^Group=certmon#Group=$SERVICE_USER#" \
-      -e "s#--keep 14#--keep $MON_BACKUP_KEEP#" \
       "$src" > "$dst"
   chmod 644 "$dst"
 }

@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   用任务计划程序（Register-ScheduledTask）注册登录触发的任务，
-  任务执行 scripts\run-server.ps1，即以守护方式运行后端服务。
+  任务执行 scripts\run-server.ps1，即直接启动 Go 后端服务。
 
   本脚本可重复执行：已存在同名任务时会被覆盖（-Force）。
 
@@ -70,29 +70,23 @@ if (-not (Test-Path -LiteralPath $runScript)) {
   exit 1
 }
 
-$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
-if (-not $nodeCmd) {
-  Write-Fail '未找到 node 命令，请先安装 Node.js（要求 >= 22.13.0）后再注册自启动任务。'
-  exit 1
-}
-
 $webDist = Join-Path $repoRoot 'web\dist'
 if (-not (Test-Path -LiteralPath $webDist)) {
   Write-Fail "未找到前端构建产物：$webDist"
-  Write-Host '请先在项目根目录执行 npm run build，再重新注册自启动任务（否则服务启动后访问 / 会 404）。'
+  Write-Host '请先在 web\ 目录执行 npm ci && npm run build，再重新注册自启动任务（否则服务启动后访问 / 会 404）。'
   exit 1
 }
 
 $serverBin = Join-Path $repoRoot 'server\bin\cert-monitor.exe'
 if (-not (Test-Path -LiteralPath $serverBin)) {
   Write-Fail "未找到后端构建产物：$serverBin"
-  Write-Host '请先在项目根目录执行 npm run build，再重新注册自启动任务。'
+  Write-Host '请先执行 .\scripts\build-server.ps1，再重新注册自启动任务。'
   exit 1
 }
 
 # ------------------------------------------------------------ 注册任务 ----
 $user = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
-$taskDescription = '证书监控服务：登录后自动以守护方式启动（logs 见 data\logs）'
+$taskDescription = '证书监控服务：登录后自动启动 Go 后端'
 
 try {
   $action = New-ScheduledTaskAction `

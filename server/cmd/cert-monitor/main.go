@@ -23,6 +23,21 @@ import (
 )
 
 func main() {
+	args := os.Args[1:]
+	if len(args) > 0 {
+		switch args[0] {
+		case "backup":
+			os.Exit(runBackup(args[1:]))
+		case "help", "-h", "--help":
+			printUsage()
+			return
+		default:
+			fmt.Fprintf(os.Stderr, "未知命令：%s\n", args[0])
+			printUsage()
+			os.Exit(2)
+		}
+	}
+
 	cfg, err := config.Load("")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "加载配置失败：%v\n", err)
@@ -90,4 +105,19 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		logging.Errorf("关闭 HTTP 服务时出错：%v", err)
 	}
+}
+
+func printUsage() {
+	fmt.Print(`用法：cert-monitor [命令]
+
+命令：
+  （无参数）      启动证书监控服务（HTTP API + 定时检测 + 前端托管）
+  backup          生成数据库一致性快照并清理旧备份
+  help            显示本帮助
+
+backup 选项：
+  --out <路径>    备份输出路径，默认 <数据目录>/backups/cert-monitor-<时间戳>.db
+  --keep <份数>   保留最近多少份备份，默认取 mon_backup_keep / MON_BACKUP_KEEP
+  --db <路径>     被备份的数据库文件，默认取 cert-monitor.yml / MON_* 配置
+`)
 }

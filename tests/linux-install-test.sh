@@ -84,13 +84,12 @@ printf '#!/bin/sh\necho "test placeholder"\n' > "$APP_DIR/server/bin/cert-monito
 chmod +x "$APP_DIR/server/bin/cert-monitor"
 printf '<!doctype html><html></html>\n' > "$APP_DIR/web/dist/index.html"
 cp "$REPO_ROOT/deploy/"* "$APP_DIR/deploy/"
-cp "$REPO_ROOT/scripts/backup.mjs" "$APP_DIR/scripts/"
 
 # ---------------------------------------------------------------- 1. 语法检查
 
 echo
 echo "[1] shell 语法检查"
-for f in deploy/install-systemd.sh deploy/install-service.sh deploy/uninstall-service.sh scripts/run-server.sh scripts/backup.sh; do
+for f in deploy/install-systemd.sh deploy/install-service.sh deploy/uninstall-service.sh scripts/build-server.sh scripts/run-server.sh scripts/backup.sh; do
   if bash -n "$REPO_ROOT/$f" 2>/dev/null; then pass "$f 语法正确"; else fail "$f 有语法错误"; fi
 done
 
@@ -116,10 +115,13 @@ not_contains "unit 里没有残留 EnvironmentFile" "$UNIT" "EnvironmentFile="
 
 contains "备份 unit 指向实际应用目录" "$BACKUP_UNIT" "WorkingDirectory=$APP_DIR"
 contains "备份 unit 指向应用目录内的 YAML 配置" "$BACKUP_UNIT" "Environment=MON_CONFIG_FILE=$CONFIG_FILE"
-contains "备份 unit 用了自定义保留份数" "$BACKUP_UNIT" "--keep 30"
+contains "备份 unit 调用 Go 二进制的 backup 子命令" "$BACKUP_UNIT" "ExecStart=$APP_DIR/server/bin/cert-monitor backup"
+not_contains "备份 unit 不依赖 Node.js" "$BACKUP_UNIT" "/usr/bin/node"
+not_contains "备份 unit 不硬编码 --keep" "$BACKUP_UNIT" "--keep"
 
 if [ -f "$CONFIG_FILE" ]; then pass "YAML 配置位于应用目录内"; else fail "YAML 配置位于应用目录内（未找到：$CONFIG_FILE）"; fi
 contains "YAML 里的 mon_data_dir 指向实际数据目录" "$CONFIGFILE" "mon_data_dir: $APP_DIR/data"
+contains "YAML 里的 mon_backup_keep 采用安装时的保留份数" "$CONFIGFILE" "mon_backup_keep: 30"
 
 UNIT_FILE="$UNIT_DIR/cert-monitor.service"
 if [ -f "$UNIT_FILE" ]; then pass "主 unit 文件位于应用目录内"; else fail "主 unit 文件位于应用目录内（未找到：$UNIT_FILE）"; fi
@@ -149,6 +151,12 @@ for f in deploy/install-systemd.sh deploy/install-service.sh deploy/uninstall-se
     pass "$f 不写应用目录外的配置文件"
   fi
 done
+
+if find "$REPO_ROOT/scripts" -maxdepth 1 -name '*.mjs' | grep -q .; then
+  fail "scripts/ 下已无 Node(.mjs) 脚本"
+else
+  pass "scripts/ 下已无 Node(.mjs) 脚本"
+fi
 
 # ---------------------------------------------------------------- 4. Release 包安装与卸载
 

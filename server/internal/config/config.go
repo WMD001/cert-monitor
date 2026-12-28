@@ -84,6 +84,8 @@ type Config struct {
 	BaseURL string
 	// LogLevel 日志级别
 	LogLevel string
+	// BackupKeep 备份脚本保留的快照份数
+	BackupKeep int
 
 	Scheduler Scheduler
 	Defaults  Defaults
@@ -139,10 +141,11 @@ func Load(configPath string) (*Config, error) {
 // defaults 返回内置默认配置。
 func defaults() *Config {
 	return &Config{
-		Host:     "127.0.0.1",
-		Port:     7071,
-		BaseURL:  "",
-		LogLevel: "info",
+		Host:       "127.0.0.1",
+		Port:       7071,
+		BaseURL:    "",
+		LogLevel:   "info",
+		BackupKeep: 14,
 
 		Scheduler: Scheduler{
 			TickMs:      30_000,
@@ -236,7 +239,7 @@ func applyEnv(cfg *Config) {
 // configKeys 列出所有受支持的配置键（不含 mon_ 前缀）。
 var configKeys = []string{
 	"mon_host", "mon_port", "mon_data_dir", "mon_db_path", "mon_web_dist",
-	"mon_base_url", "mon_log_level",
+	"mon_base_url", "mon_log_level", "mon_backup_keep",
 	"mon_scheduler_tick_ms", "mon_check_concurrency", "mon_check_timeout_ms",
 	"mon_default_port", "mon_default_frequency_minutes",
 	"mon_allow_private_targets", "mon_cors_origins",
@@ -265,6 +268,8 @@ func applyValue(cfg *Config, key string, raw string) {
 		cfg.BaseURL = raw
 	case "mon_log_level":
 		cfg.LogLevel = raw
+	case "mon_backup_keep":
+		cfg.BackupKeep = parseInt(raw, cfg.BackupKeep)
 	case "mon_scheduler_tick_ms":
 		cfg.Scheduler.TickMs = parseInt(raw, cfg.Scheduler.TickMs)
 	case "mon_check_concurrency":
