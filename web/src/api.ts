@@ -22,7 +22,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     ...((options.headers as Record<string, string> | undefined) ?? {}),
   };
   // 只有确实带 body 时才声明 content-type。
-  // 否则 POST 空 body 会被 Fastify 按 JSON 解析并直接拒绝（400）。
+  // 否则后端按 JSON 解析空 body 时会直接拒绝（400）。
   if (options.body !== undefined && typeof options.body === 'string' && !headers['content-type']) {
     headers['content-type'] = 'application/json';
   }

@@ -1,7 +1,6 @@
 // Package notifier 实现各通知渠道的投递适配器：邮件、Webhook、企业微信群机器人。
 //
-// 与 TypeScript 版（server/src/notifier/）一一对应，
-// 各渠道的报文格式与错误文案保持一致，方便两边对照排查。
+// 各渠道的报文格式与错误文案保持向后兼容，便于与历史通知对照排查。
 package notifier
 
 import (
@@ -13,8 +12,7 @@ import (
 
 // Payload 通知渠道统一负载，各适配器只负责投递格式。
 //
-// 可空字段用指针，语义对应 TypeScript 版的 `string | null`：
-// nil 表示"没有这个值"，与"有值但内容为空字符串"是两回事。
+// 可空字段用指针：nil 表示"没有这个值"，与"有值但内容为空字符串"是两回事。
 type Payload struct {
 	EventID        int64                // 事件编号
 	MonitorID      int64                // 监控目标编号

@@ -21,7 +21,7 @@ import (
 	"github.com/WMD001/cert-monitor/server/internal/domain"
 )
 
-// testPayload 与 TypeScript 版 notifier__wecom.test.ts 里的样例数据一致。
+// testPayload 提供企微消息模板的样例通知负载。
 func testPayload() Payload {
 	expiresAt := "2027-01-24T02:32:55.000Z"
 	fingerprint := "CA:56:88:C5"

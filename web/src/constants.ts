@@ -1,6 +1,6 @@
 /**
  * 企业微信消息模板相关常量。
- * 与后端 server/src/notifier/wecom.ts 保持一致；后端在模板为空时会退回自己的默认模板。
+ * 与后端 server/internal/notifier/wecom.go 保持一致；后端在模板为空时会退回自己的默认模板。
  */
 export const WECOM_DEFAULT_TEMPLATE = [
   '## {{title}}',

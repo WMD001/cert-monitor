@@ -52,7 +52,7 @@ const version = findGo();
 if (!version) {
   console.error(
     '错误：未找到 go 命令。\n' +
-      `后端已从 TypeScript 改为 Go 实现，构建需要 Go ${MIN_GO_VERSION} 或更高版本。\n` +
+      `构建后端需要 Go ${MIN_GO_VERSION} 或更高版本。\n` +
       '安装方式：https://go.dev/dl/ （Linux 下 install.sh 会自动安装）',
   );
   process.exit(1);

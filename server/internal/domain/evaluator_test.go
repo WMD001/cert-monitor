@@ -7,13 +7,11 @@ import (
 	"github.com/WMD001/cert-monitor/server/internal/domain"
 )
 
-// 本文件是 TypeScript 版 domain__evaluator.test.ts 的逐条移植，
-// 14 个用例一一对应：5 个档位判定 + 9 个状态判定。
+// 覆盖档位判定与状态判定的 14 个用例。
 
 // testNow 是全部用例固定的判定基准时刻。
 //
-// TypeScript 版依赖 Date.now()，Go 版把「现在」改成可注入的入参，
-// 这里固定成 2026-01-01T00:00:00Z，判定结果才能复现。
+// 「现在」作为可注入入参传入，这里固定成 2026-01-01T00:00:00Z，判定结果才能复现。
 var testNow = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // defaultThresholds 默认的到期预警档位（天），与 TypeScript 版一致。
