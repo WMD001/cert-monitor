@@ -18,7 +18,7 @@ SANDBOX="${TMPDIR:-/tmp}/cert-monitor-install-test"
 STUB_DIR="$SANDBOX/stubs"
 APP_DIR="$SANDBOX/opt/cert-monitor"
 UNIT_DIR="$SANDBOX/units"
-ENV_DIR="$SANDBOX/env"
+ENV_FILE="$APP_DIR/cert-monitor.env"
 LOG="$SANDBOX/stub.log"
 
 PASS=0
@@ -36,7 +36,7 @@ not_contains() {
 
 rm -rf "$SANDBOX"
 mkdir -p "$STUB_DIR" "$APP_DIR/server/bin" "$APP_DIR/web/dist" "$APP_DIR/deploy" "$APP_DIR/scripts" \
-         "$UNIT_DIR" "$ENV_DIR"
+         "$UNIT_DIR"
 
 # ---------------------------------------------------------------- 造桩
 
@@ -78,7 +78,6 @@ export PATH="$STUB_DIR:$PATH"
 export STUB_LOG="$LOG"
 export ALLOWED_APP_DIR_PREFIXES="$SANDBOX/opt"
 export SYSTEMD_UNIT_DIR="$UNIT_DIR"
-export SYSTEMD_ENV_DIR="$ENV_DIR"
 
 # ---------------------------------------------------------------- 准备被测脚本的依赖
 
@@ -93,7 +92,7 @@ cp "$REPO_ROOT/scripts/backup.mjs" "$APP_DIR/scripts/"
 
 echo
 echo "[1] shell 语法检查"
-for f in install.sh deploy/install-systemd.sh scripts/run-server.sh scripts/backup.sh; do
+for f in install.sh deploy/install-systemd.sh deploy/install-service.sh deploy/uninstall-service.sh scripts/run-server.sh scripts/backup.sh; do
   if bash -n "$REPO_ROOT/$f" 2>/dev/null; then pass "$f 语法正确"; else fail "$f 有语法错误"; fi
 done
 
@@ -107,20 +106,21 @@ check "退出码为 0" "$?" "0"
 
 UNIT="$(cat "$UNIT_DIR/cert-monitor.service" 2>/dev/null)"
 BACKUP_UNIT="$(cat "$UNIT_DIR/cert-monitor-backup.service" 2>/dev/null)"
-ENVFILE="$(cat "$ENV_DIR/cert-monitor.env" 2>/dev/null)"
+ENVFILE="$(cat "$ENV_FILE" 2>/dev/null)"
 CALLS="$(cat "$LOG" 2>/dev/null)"
 
 contains "主 unit 指向实际应用目录" "$UNIT" "WorkingDirectory=$APP_DIR"
 contains "主 unit 用的是 Go 可执行文件" "$UNIT" "ExecStart=$APP_DIR/server/bin/cert-monitor"
-contains "主 unit 指向实际 env 文件" "$UNIT" "EnvironmentFile=$ENV_DIR/cert-monitor.env"
+contains "主 unit 指向应用目录内的 env 文件" "$UNIT" "EnvironmentFile=$ENV_FILE"
 contains "主 unit 只放行 data 目录可写" "$UNIT" "ReadWritePaths=$APP_DIR/data"
 contains "主 unit 使用服务账户" "$UNIT" "User=certmon"
 not_contains "unit 里没有残留默认 env 路径" "$UNIT" "EnvironmentFile=/etc/cert-monitor"
 
 contains "备份 unit 指向实际应用目录" "$BACKUP_UNIT" "WorkingDirectory=$APP_DIR"
-contains "备份 unit 指向实际 env 文件" "$BACKUP_UNIT" "EnvironmentFile=$ENV_DIR/cert-monitor.env"
+contains "备份 unit 指向应用目录内的 env 文件" "$BACKUP_UNIT" "EnvironmentFile=$ENV_FILE"
 contains "备份 unit 用了自定义保留份数" "$BACKUP_UNIT" "--keep 30"
 
+if [ -f "$ENV_FILE" ]; then pass "env 文件位于应用目录内"; else fail "env 文件位于应用目录内（未找到：$ENV_FILE）"; fi
 contains "env 文件里的 DATA_DIR 指向实际数据目录" "$ENVFILE" "DATA_DIR=$APP_DIR/data"
 
 contains "调用了 daemon-reload" "$CALLS" "systemctl daemon-reload"

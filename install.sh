@@ -532,7 +532,7 @@ if [ "$START_MODE" = "systemd" ]; then
   echo "  systemctl status cert-monitor.service     查看状态"
   echo "  systemctl restart cert-monitor.service    重启"
   echo "  journalctl -u cert-monitor.service -f     实时日志"
-  echo "  改配置：vi ${SYSTEMD_ENV_DIR:-/etc/cert-monitor}/cert-monitor.env && systemctl restart cert-monitor.service"
+  echo "  改配置：vi $SOURCE_DIR/cert-monitor.env && systemctl restart cert-monitor.service"
   echo "  卸载：bash install.sh --uninstall"
 else
   echo "常用命令："

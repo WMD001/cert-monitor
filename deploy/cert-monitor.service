@@ -12,7 +12,7 @@ Type=simple
 User=certmon
 Group=certmon
 WorkingDirectory=/opt/cert-monitor
-EnvironmentFile=/etc/cert-monitor/cert-monitor.env
+EnvironmentFile=/opt/cert-monitor/cert-monitor.env
 
 # 只跑后端：前端构建产物由同一个进程托管
 ExecStart=/opt/cert-monitor/server/bin/cert-monitor

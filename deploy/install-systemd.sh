@@ -2,7 +2,7 @@
 # 把证书监控装成 systemd 服务。
 #
 # 本脚本**不复制应用代码**，只负责服务化：
-# 建服务用户、放 unit 文件与 env 文件、授权数据目录、启用服务。
+# 建服务用户、放 unit 文件、生成应用目录内的 env 文件、授权数据目录、启用服务。
 # 应用代码请自行放到 APP_DIR（默认 /opt/cert-monitor）。
 #
 # 用法：
@@ -16,7 +16,6 @@
 #   SERVICE_USER=certmon          服务账户名
 #   SERVICE_HOME=/opt/cert-monitor 服务账户的家目录
 #   SYSTEMD_UNIT_DIR=/etc/systemd/system   unit 文件目录
-#   SYSTEMD_ENV_DIR=/etc/cert-monitor      环境变量文件目录
 #   BACKUP_KEEP=14                 备份保留份数
 
 set -euo pipefail
@@ -25,8 +24,8 @@ APP_DIR="${APP_DIR:-/opt/cert-monitor}"
 SERVICE_USER="${SERVICE_USER:-certmon}"
 SERVICE_HOME="${SERVICE_HOME:-$APP_DIR}"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
-SYSTEMD_ENV_DIR="${SYSTEMD_ENV_DIR:-/etc/cert-monitor}"
-ENV_FILE="$SYSTEMD_ENV_DIR/cert-monitor.env"
+ENV_FILE="$APP_DIR/cert-monitor.env"
+LEGACY_ENV_FILE="${LEGACY_ENV_FILE:-/etc/cert-monitor/cert-monitor.env}"
 UNIT_FILE="$SYSTEMD_UNIT_DIR/cert-monitor.service"
 BACKUP_UNIT_FILE="$SYSTEMD_UNIT_DIR/cert-monitor-backup.service"
 BACKUP_TIMER_FILE="$SYSTEMD_UNIT_DIR/cert-monitor-backup.timer"
@@ -60,9 +59,13 @@ if [ "$UNINSTALL" -eq 1 ]; then
   echo "==> 停止并禁用服务"
   systemctl disable --now cert-monitor.service 2>/dev/null || true
   systemctl disable --now cert-monitor-backup.timer 2>/dev/null || true
-  echo "==> 删除 unit 与 env 文件（数据目录保留）"
-  rm -f "$UNIT_FILE" "$BACKUP_UNIT_FILE" "$BACKUP_TIMER_FILE" "$ENV_FILE"
-  rmdir "$SYSTEMD_ENV_DIR" 2>/dev/null || true
+  echo "==> 删除 unit 文件（应用目录内的 env 与数据均保留）"
+  rm -f "$UNIT_FILE" "$BACKUP_UNIT_FILE" "$BACKUP_TIMER_FILE"
+  # 兼容清理旧版安装写在应用目录外的 env 文件
+  if [ -f "$LEGACY_ENV_FILE" ]; then
+    rm -f "$LEGACY_ENV_FILE"
+    rmdir "$(dirname "$LEGACY_ENV_FILE")" 2>/dev/null || true
+  fi
   if crontab -l 2>/dev/null | grep -q 'cert-monitor/scripts/backup.mjs'; then
     crontab -l 2>/dev/null | grep -v 'cert-monitor/scripts/backup.mjs' | crontab -
     echo "==> 已移除备份定时任务"
@@ -143,18 +146,29 @@ mkdir -p "$APP_DIR/data"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR/data"
 chmod 750 "$APP_DIR/data"
 
-# ---------------------------------------------------------------- env 文件
-echo "==> 准备环境变量文件"
-mkdir -p "$SYSTEMD_ENV_DIR"
+# ---------------------------------------------------------------- env 文件（保持在应用目录内）
+echo "==> 准备环境变量文件 $ENV_FILE"
 if [ -f "$ENV_FILE" ]; then
-  echo "    已存在，保持不变：$ENV_FILE"
+  echo "    已存在，保持配置并核对数据路径"
+  if ! grep -qFx "DATA_DIR=$APP_DIR/data" "$ENV_FILE"; then
+    if grep -qE '^DATA_DIR=' "$ENV_FILE"; then
+      sed -i "s|^DATA_DIR=.*|DATA_DIR=$APP_DIR/data|" "$ENV_FILE"
+    else
+      printf 'DATA_DIR=%s/data\n' "$APP_DIR" >> "$ENV_FILE"
+    fi
+    echo "    已将 DATA_DIR 修正为 $APP_DIR/data"
+  fi
+  # 禁止 DB_PATH 指向应用目录外（避免数据库被写到其他位置）
+  if grep -qE '^DB_PATH=' "$ENV_FILE" && ! grep -qE "^DB_PATH=$APP_DIR/" "$ENV_FILE"; then
+    sed -i '/^DB_PATH=/d' "$ENV_FILE"
+    echo "    已移除指向应用目录外的 DB_PATH 覆盖"
+  fi
 else
-  cp "$SCRIPT_DIR/cert-monitor.env.example" "$ENV_FILE"
-  sed -i "s#^DATA_DIR=.*#DATA_DIR=$APP_DIR/data#" "$ENV_FILE"
-  chmod 640 "$ENV_FILE"
-  chown root:"$SERVICE_USER" "$ENV_FILE"
-  echo "    已生成 $ENV_FILE（请按需修改 HOST / PORT / BASE_URL）"
+  sed "s|^DATA_DIR=.*|DATA_DIR=$APP_DIR/data|" "$SCRIPT_DIR/cert-monitor.env.example" > "$ENV_FILE"
+  echo "    已生成（请按需修改 HOST / PORT / BASE_URL）"
 fi
+chmod 640 "$ENV_FILE"
+chown root:"$SERVICE_USER" "$ENV_FILE"
 
 # ---------------------------------------------------------------- unit
 echo "==> 安装 systemd unit"
