@@ -258,8 +258,9 @@ func EvaluateManual(input ManualEvaluationInput) Evaluation {
 		}
 	}
 
-	msRemaining := expiresAt.Sub(now).Milliseconds()
-	daysRemaining := math.Floor(float64(msRemaining) / 86_400_000)
+	// 手动到期日按日历日比较（normalizeManualExpiry 已归一为当天 UTC 零点）：
+	// 到期日当天算剩余 0 天，仍可命中最高紧急档位；次日才算过期 1 天。
+	daysRemaining := float64(dayStartUTC(expiresAt).Sub(dayStartUTC(now)) / (24 * time.Hour))
 
 	var tier *int
 	if daysRemaining >= 0 {
@@ -278,7 +279,11 @@ func EvaluateManual(input ManualEvaluationInput) Evaluation {
 	case tier != nil:
 		status = StatusExpiringSoon
 		severity = tierSeverity(*tier)
-		issues = append(issues, "目标将在 "+trimFloat(daysRemaining)+" 天后到期（"+input.ExpiresAt+"）")
+		if daysRemaining == 0 {
+			issues = append(issues, "目标今天到期（"+input.ExpiresAt+"）")
+		} else {
+			issues = append(issues, "目标将在 "+trimFloat(daysRemaining)+" 天后到期（"+input.ExpiresAt+"）")
+		}
 	}
 
 	days := daysRemaining
@@ -291,6 +296,12 @@ func EvaluateManual(input ManualEvaluationInput) Evaluation {
 		Tier:          tier,
 		Issues:        issues,
 	}
+}
+
+// dayStartUTC 返回给定时刻所在日历日的 UTC 零点。
+func dayStartUTC(t time.Time) time.Time {
+	utc := t.UTC()
+	return time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
 }
 
 // trimFloat 把浮点数渲染成不带多余小数位的字符串（整数直接输出）。

@@ -407,6 +407,7 @@ func TestEvaluateManual(t *testing.T) {
 	cases := []struct {
 		name     string
 		expires  string
+		now      time.Time
 		status   domain.MonitorStatus
 		severity domain.Severity
 		tier     int
@@ -450,13 +451,34 @@ func TestEvaluateManual(t *testing.T) {
 			severity: domain.SeverityInfo,
 			days:     40,
 		},
+		{
+			name:     "到期日当天中午仍算剩余 0 天",
+			expires:  "2026-01-01T00:00:00.000Z",
+			now:      testNow.Add(12 * time.Hour),
+			status:   domain.StatusExpiringSoon,
+			severity: domain.SeverityCritical,
+			tier:     3,
+			days:     0,
+		},
+		{
+			name:     "到期日次日上午算过期 1 天",
+			expires:  "2026-01-01T00:00:00.000Z",
+			now:      testNow.Add(36 * time.Hour),
+			status:   domain.StatusExpired,
+			severity: domain.SeverityCritical,
+			days:     -1,
+		},
 	}
 
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
+			now := test.now
+			if now.IsZero() {
+				now = testNow
+			}
 			got := domain.EvaluateManual(domain.ManualEvaluationInput{
 				ExpiresAt: test.expires,
-				Now:       testNow,
+				Now:       now,
 			})
 			if got.Status != test.status {
 				t.Errorf("status = %s, want %s", got.Status, test.status)
