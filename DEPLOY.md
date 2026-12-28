@@ -119,52 +119,29 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-task.ps1 -Uninstall
 Linux 上不要用 `run-server.sh` 那套自带守护的脚本——**systemd 本身就提供进程守护与日志轮转**，
 用它更干净：崩溃自动重启由 `Restart=always` 负责，日志直接进 journald（不用自己切文件）。
 
-#### 一条命令搞定（推荐）
+> 约束：服务器侧**只获取源码**（`git clone` 或拷贝源码），不自动安装 Go / Node.js、
+> 不执行 `npm install`、不下载任何二进制包。以下部署脚本均不联网拉取源码之外的东西；
+> 构建所需的工具链与依赖请预先装在构建机上。
+
+##### 第 1 步：构建产物并放到机器上
+
+在构建机（已预装 Go >= 1.23、Node.js >= 22.13.0）上构建：
 
 ```bash
-sudo bash install.sh
+npm ci
+npm run build          # 产出 server/bin/cert-monitor 与 web/dist
 ```
 
-这一条命令包含下面「第 1～3 步」的全部内容：自动补齐 git / curl / Node.js / Go、拉源码、
-`npm ci`、构建、建服务账户、在应用目录生成 env、装 unit、授权数据目录、启用并启动服务、
-启用每日备份定时任务，最后自动做一次 `/api/health` 自检。
-
-私有仓库要先 clone（见 README「私有仓库怎么装」）；公开仓库直接一行命令即可：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
-```
-
-或先 clone 再跑：
-
-```bash
-git clone https://github.com/WMD001/cert-monitor.git ~/cert-monitor
-cd ~/cert-monitor && sudo bash install.sh
-```
-
-常用参数：
-
-```bash
-sudo bash install.sh --port 3100        # 换端口
-sudo bash install.sh --host 0.0.0.0      # 允许内网访问
-sudo bash install.sh --dir /srv/cert-monitor   # 换安装目录
-sudo bash install.sh --no-systemd        # 不用 systemd，用自带守护脚本
-sudo bash install.sh --uninstall         # 卸载（保留数据）
-```
-
-#### 手工分步（需要自己控制每一步时）
-
-##### 第 1 步：把项目放到机器上
+服务器上只拉取源码，并放入构建产物：
 
 ```bash
 sudo mkdir -p /opt/cert-monitor
-sudo cp -r <本地项目目录>/. /opt/cert-monitor/
-cd /opt/cert-monitor
-sudo npm install
-sudo npm run build          # 必须先构建：缺 web/dist 时访问 / 会 404
+sudo git clone https://github.com/WMD001/cert-monitor.git /opt/cert-monitor
+sudo cp <构建机>/server/bin/cert-monitor /opt/cert-monitor/server/bin/cert-monitor
+sudo cp -r <构建机>/web/dist /opt/cert-monitor/web/dist
 ```
 
-> 构建需要 Go >= 1.23（没有的话 `install.sh` 会自动装）与 Node.js >= 22.13.0（构建前端用）。
+> 缺 `web/dist` 时后端不会注册静态路由，访问 `/` 会 404。
 > 应用目录必须在 `/opt` 或 `/srv` 下面。unit 里开了 `ProtectHome=true`，
 > 家目录（`/home/*`、`/root/*`）下的路径服务读不到。
 > 确实要放别处时，可以用 `ALLOWED_APP_DIR_PREFIXES` 环境变量放宽这个限制。
@@ -200,7 +177,8 @@ sudo systemctl restart cert-monitor.service
 
 #### 用 Release 压缩包安装（无需 Go / Node）
 
-从 [Releases](https://github.com/WMD001/cert-monitor/releases) 下载 `cert-monitor-linux.tar.gz`：
+从 [Releases](https://github.com/WMD001/cert-monitor/releases) **手工上传** `cert-monitor-linux.tar.gz` 到服务器
+（脚本只安装本地包内文件，不联网拉取任何内容）：
 
 ```bash
 tar -xzf cert-monitor-linux.tar.gz
@@ -476,19 +454,16 @@ curl http://127.0.0.1:7071/api/health
 ## 9. 安装脚本自测
 
 `tests/linux-install-test.sh` 可以在**没有 systemd、不需要 root、不需要联网**的机器上
-验证 Linux 安装脚本的逻辑——它把 `systemctl` / `id` / `useradd` / `journalctl` / `chown`
+验证 Linux 部署脚本的逻辑——它把 `systemctl` / `id` / `useradd` / `journalctl` / `chown`
 换成桩，然后检查：
 
-- 所有 shell 脚本的语法
+- 所有保留 shell 脚本的语法
 - `install-systemd.sh --with-timer` 渲染出来的 unit 内容（应用目录、env 文件路径、
   可写目录、服务账户、`ExecStart` 路径）与 `systemctl` 调用顺序
-- `install.sh` 的参数校验分支（未知参数、非法端口、systemd 目录不在允许前缀下等）
+- 部署脚本不包含 `curl` / `wget` / 包管理器 / `npm` 等自动下载与安装动作
 
 ```bash
 bash tests/linux-install-test.sh
-
-# 想连私有仓库克隆一起测（会真的走一次 git clone）：
-GITHUB_TOKEN=<token> bash tests/linux-install-test.sh
 
 # 想保留沙箱现场排查：
 KEEP_SANDBOX=1 bash tests/linux-install-test.sh

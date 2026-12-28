@@ -150,17 +150,16 @@ monitor/
 │   ├── cert-monitor-backup.service / .timer   每日备份定时任务
 │   └── cert-monitor.env.example  环境变量模板
 ├── scripts/                     构建后端、备份、守护启动、Windows 开机自启
-├── tests/                       Linux 安装脚本沙箱自测
-├── install.sh / install.ps1     Linux / Windows 源码一键安装入口
+├── tests/                       Linux 部署脚本沙箱自测
 ├── package.json                 npm workspaces 脚本入口（仅 web 工作区）
 ├── README.md / DEPLOY.md        使用说明与部署手册
 └── dist/release/                本地打包的 Linux Release 产物（不纳入版本控制）
 ```
 
-> 两种 Linux 安装方式：
-> - **源码安装**：`install.sh` → 调用 `deploy/install-systemd.sh`，会安装 Go/Node 并编译源码。
-> - **Release 包安装**：下载 `cert-monitor-linux.tar.gz`，解压后运行包内的 `install-service.sh`；
->   运行时不依赖 Node.js / Go / gcc，env 与数据全部位于应用目录。
+> 两种 Linux 部署方式（**服务器只获取源码或手工上传的产物，脚本不联网拉取工具链与依赖**）：
+> - **源码部署**：`git clone` 源码到应用目录，把构建产物放进去，再运行 `deploy/install-systemd.sh`。
+> - **Release 包部署**：手工上传 `cert-monitor-linux.tar.gz` 并解压，运行包内的 `install-service.sh`；
+>   运行时不依赖 Node.js / Go / gcc。
 > 两种方式都把 `cert-monitor.env` 与 `data/` 放在应用目录（默认 `/opt/cert-monitor`），
 > 仅在 `/etc/systemd/system` 写入 unit 文件供 systemctl 接管。
 
@@ -191,42 +190,35 @@ npm run typecheck
 
 长期运行、备份恢复、日志轮转与开机自启等运维操作见 [DEPLOY.md](DEPLOY.md)。
 
-## 一键安装
+## 部署到 Linux 服务器
 
-### Linux / macOS
+服务器侧**只通过 `git clone` 获取源码**，部署脚本不会自动下载 Go / Node.js / npm 依赖或任何二进制包。
+Go 工具链、Node.js 与前端依赖请在**构建机**上预先准备，构建完成后把产物放到服务器的应用目录。
 
-在**全新的 Linux 服务器**上（Debian / Ubuntu / RHEL / CentOS / Fedora / openSUSE / Arch / Alpine），
-一条命令搞定：装依赖 → 拉源码 → 构建 → 注册 systemd 服务 → 自检。
+### 源码部署（systemd 接管）
 
-```bash
-sudo bash install.sh
-```
-
-脚本会自己处理这些事，**不需要你手工准备任何东西**：
-
-| 步骤 | 说明 |
-|---|---|
-| 装系统依赖 | 缺 `git` / `curl` 会用发行版的包管理器自动装（apt / dnf / yum / zypper / apk / pacman） |
-| 装 Node.js | 缺 Node 或版本低于 **22.13.0** 时自动装：root 用系统包或 NodeSource，普通用户用 nvm。Node 只用于构建前端与跑运维脚本 |
-| 装 Go | 缺 Go 或版本低于 **1.23** 时自动装官方 tarball：root 装 `/usr/local/go`，普通用户装 `~/.local/go` |
-| 拉源码 | 公开仓库直接 clone；私有仓库可加 `--token` / `GITHUB_TOKEN`；已有源码目录则跳过，在原地更新 |
-| 装依赖 | 有 lockfile 用 `npm ci`，失败回退 `npm install` |
-| 构建 | **必须先构建**：`npm run build` 依次编译后端（`server/bin/cert-monitor`）与前端（`web/dist`）。后端启动时若找不到 `web/dist` 就不注册静态路由，访问 `/` 会 404 |
-| 注册服务 | root + systemd → 装成 `cert-monitor.service`（专用账户 `certmon`、日志进 journald、崩溃自动重启） |
-| 装备份定时 | 顺带启用 `cert-monitor-backup.timer`，每天凌晨 3 点做一次一致性备份 |
-| 健康自检 | 装完自动请求 `/api/health`，打印服务实际状态 |
-
-常用参数：
+1. 在构建机上构建（需预装 Go >= 1.23、Node.js >= 22.13.0）：
 
 ```bash
-sudo bash install.sh --port 3100              # 换端口
-sudo bash install.sh --host 0.0.0.0            # 允许内网访问
-sudo bash install.sh --dir /srv/cert-monitor   # 换安装目录（systemd 模式需在 /opt 或 /srv 下）
-sudo bash install.sh --no-systemd              # 不用 systemd，用自带守护脚本（普通用户也能跑）
-sudo bash install.sh --no-start                # 只装不启动
-sudo bash install.sh --uninstall               # 卸载（保留数据）
-sudo bash install.sh --help                    # 完整帮助
+npm ci
+npm run build       # 产出 server/bin/cert-monitor 与 web/dist
 ```
+
+2. 服务器上只克隆源码，再把构建产物放进对应目录：
+
+```bash
+sudo mkdir -p /opt/cert-monitor
+sudo git clone https://github.com/WMD001/cert-monitor.git /opt/cert-monitor
+sudo cp <构建机>/server/bin/cert-monitor /opt/cert-monitor/server/bin/cert-monitor
+sudo cp -r <构建机>/web/dist /opt/cert-monitor/web/dist
+cd /opt/cert-monitor
+sudo ./deploy/install-systemd.sh            # 建账户、生成 env、装 unit、启用并启动
+```
+
+> 应用目录须位于 `/opt` 或 `/srv` 下（unit 开了 `ProtectHome=true`，家目录读不到）。
+> 备份定时任务：`sudo ./deploy/install-systemd.sh --with-timer`；
+> 卸载：`sudo ./deploy/install-systemd.sh --uninstall`（保留应用目录内 env 与数据）。
+> 若找不到 `web/dist`，后端不会注册静态路由，访问 `/` 会 404。详细分步见 [DEPLOY.md](DEPLOY.md)。
 
 装完之后的日常操作：
 
@@ -237,7 +229,7 @@ journalctl -u cert-monitor.service -f           # 实时日志
 sudo vi /opt/cert-monitor/cert-monitor.env      # 改配置（换过目录则用对应应用目录，改完记得 restart）
 ```
 
-安装脚本本身有自测（不需要 systemd、不需要 root、不需要联网）：
+部署脚本自测（不需要 systemd、不需要 root、不需要联网）：
 
 ```bash
 bash tests/linux-install-test.sh
@@ -245,8 +237,8 @@ bash tests/linux-install-test.sh
 
 ### Release 压缩包安装（Linux，免构建工具）
 
-不想装 Go / Node、也不想编译源码时，直接从 [Releases](https://github.com/WMD001/cert-monitor/releases)
-下载 `cert-monitor-linux.tar.gz`：
+不想在服务器上准备 Go / Node 时，从 [Releases](https://github.com/WMD001/cert-monitor/releases)
+**手工上传** `cert-monitor-linux.tar.gz` 到服务器（脚本只安装本地包内文件，不联网拉取任何内容）：
 
 ```bash
 tar -xzf cert-monitor-linux.tar.gz
@@ -262,61 +254,10 @@ sudo ./install-service.sh
 卸载：`sudo ./uninstall-service.sh`（停服并移除 unit，保留应用目录内的配置与数据）。
 仓库中对应的脚本位于 `deploy/install-service.sh` 与 `deploy/uninstall-service.sh`。
 
-### Windows
+### Windows 本机运行
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Port 3100
-```
-
-详见 [DEPLOY.md](DEPLOY.md)。
-
-### 一行命令（跨平台）
-
-本仓库是**公开仓库**，`raw.githubusercontent.com` 可以直接拉，所以最省事的就是一行命令：
-
-```bash
-# Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
-```
-
-```powershell
-# Windows
-irm https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.ps1 | iex
-```
-
-### 先 clone 再跑脚本
-
-想先看看代码、或需要改配置再装，就先 clone（脚本检测到当前目录已经是源码时会跳过拉取这一步）：
-
-```bash
-git clone https://github.com/WMD001/cert-monitor.git ~/cert-monitor
-cd ~/cert-monitor && sudo bash install.sh
-```
-
-```powershell
-git clone https://github.com/WMD001/cert-monitor.git $env:USERPROFILE\cert-monitor
-cd $env:USERPROFILE\cert-monitor
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-### 私有仓库怎么装
-
-如果哪天把这个仓库改回私有，`raw.githubusercontent.com` 拉私有文件就需要鉴权了，
-一行命令得带上 token（token 权限只要 `repo` 即可）：
-
-```bash
-# Linux / macOS：脚本自己负责 clone
-curl -fsSL -H "Authorization: token $GITHUB_TOKEN" \
-  https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.sh | bash
-```
-
-```powershell
-# Windows
-irm -Headers @{ Authorization = "token $env:GITHUB_TOKEN" } `
-  https://raw.githubusercontent.com/WMD001/cert-monitor/main/install.ps1 | iex
-```
-
-没有 token 时，就用上面的「先 clone 再跑脚本」方式（私有仓库需要先配好 GitHub 凭据）。
+在已有 Go / Node.js 的 Windows 机器上 clone 源码后按「快速开始」本地构建并 `npm start`；
+开机自启可用 `scripts/install-task.ps1`（详见 [DEPLOY.md](DEPLOY.md)）。
 
 ## 环境变量
 
