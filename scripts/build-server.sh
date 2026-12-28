@@ -54,4 +54,5 @@ BUILD_ARGS+=(-o "$OUT_FILE" ./cmd/cert-monitor)
 
 echo "[构建] Go $GO_VERSION -> server/bin/cert-monitor"
 go "${BUILD_ARGS[@]}"
+chmod +x "$OUT_FILE"
 echo "[构建] 后端构建完成"

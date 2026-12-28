@@ -8,11 +8,12 @@
 #   sudo ./uninstall-service.sh
 #
 # 可用环境变量覆盖：
-#   APP_DIR=/opt/cert-monitor   安装目录（仅用于卸载提示）
+#   APP_DIR=<脚本所在目录>   安装目录（仅用于卸载提示）
 
 set -euo pipefail
 
-APP_DIR="${APP_DIR:-/opt/cert-monitor}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_DIR="${APP_DIR:-$SCRIPT_DIR}"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "请用 root 运行：sudo $0" >&2

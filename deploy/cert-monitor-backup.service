@@ -1,6 +1,6 @@
 [Unit]
 Description=证书监控数据库备份（VACUUM INTO 一致性快照）
-Documentation=file:///opt/cert-monitor/DEPLOY.md
+Documentation=file://__APP_DIR__/DEPLOY.md
 # 等主服务起来再备份，避免刚开机时数据库还没初始化
 After=cert-monitor.service
 
@@ -8,17 +8,16 @@ After=cert-monitor.service
 Type=oneshot
 User=certmon
 Group=certmon
-WorkingDirectory=/opt/cert-monitor
-Environment=MON_CONFIG_FILE=/opt/cert-monitor/cert-monitor.yml
+WorkingDirectory=__APP_DIR__
+Environment=MON_CONFIG_FILE=__APP_DIR__/cert-monitor.yml
 
-ExecStart=/opt/cert-monitor/server/bin/cert-monitor backup
+ExecStart=__APP_DIR__/server/bin/cert-monitor backup
 
 # 备份只读线上库，唯一的写入目标是 data/backups
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
-ReadWritePaths=/opt/cert-monitor/data
+ReadWritePaths=__APP_DIR__/data
