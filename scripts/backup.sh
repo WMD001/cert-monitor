@@ -7,7 +7,7 @@
 # 用法：
 #   ./scripts/backup.sh
 #   ./scripts/backup.sh --keep 30
-#   ./scripts/backup.sh --out /var/backups/cert-monitor.db
+#   ./scripts/backup.sh --out ./data/backups/cert-monitor-manual.db
 
 set -euo pipefail
 

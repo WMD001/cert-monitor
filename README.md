@@ -151,8 +151,9 @@ sudo ./deploy/install-systemd.sh
 ```
 
 `install-systemd.sh` 会创建 `certmon` 系统账户、`$APP_DIR/data` 数据目录、  
-`$APP_DIR/cert-monitor.env` 配置文件，写入 `/etc/systemd/system/cert-monitor.service` 并启用启动。  
-可选参数：`--with-timer`（每日凌晨 3 点备份）、`--with-cron`、`--uninstall`（停服删 unit，保留 env 与数据）。
+`$APP_DIR/cert-monitor.env` 配置文件与 `$APP_DIR/systemd/` 下的 unit，  
+再通过 `systemctl link` 注册并启用启动。  
+可选参数：`--with-timer`（每日凌晨 3 点备份）、`--uninstall`（停服解除注册，保留配置与数据）。
 
 > 应用目录须在 `/opt` 或 `/srv` 下（unit 开了 `ProtectHome=true`，家目录读不到），  
 > 可用 `ALLOWED_APP_DIR_PREFIXES` 放宽。若缺少 `web/dist`，后端不注册静态路由，访问 `/` 会 404。
@@ -170,15 +171,16 @@ sudo ./install-service.sh
 ```
 
 包内提供 amd64 / arm64 两个 Linux 静态二进制、`web/dist`、env 模板与安装 / 卸载脚本。  
-脚本按 CPU 架构选二进制，把二进制、前端、env 与 `data/` **全部装到应用目录**  
-（默认 `/opt/cert-monitor`），仅在 `/etc/systemd/system` 写入 unit 文件并启用服务。  
-卸载：`sudo ./uninstall-service.sh`（停服移除 unit，保留应用目录内配置与数据）。  
+脚本按 CPU 架构选二进制，把二进制、前端、env、systemd unit 与 `data/` **全部装到应用目录**  
+（默认 `/opt/cert-monitor`），并用 `systemctl link` 指向应用目录内的 unit 启用服务。  
+卸载：`sudo ./uninstall-service.sh`（停服解除注册，保留应用目录内配置与数据）。  
 仓库中对应脚本为 `deploy/install-service.sh` 与 `deploy/uninstall-service.sh`。
 
 ### 路径与日常运维
 
-两种方式一致：`cert-monitor.env` 与 `data/` 都在应用目录内（默认 `/opt/cert-monitor`），  
-只有 systemd unit 必须放在 `/etc/systemd/system`，运行日志由 journald 管理。
+两种方式一致：`cert-monitor.env`、`systemd/` 下的 unit 与 `data/` 都在应用目录内  
+（默认 `/opt/cert-monitor`）；`/etc/systemd/system` 中仅由 systemctl 建立指向应用目录 unit 的软链，  
+运行日志由 journald 管理。
 
 ```bash
 systemctl status cert-monitor.service           # 状态

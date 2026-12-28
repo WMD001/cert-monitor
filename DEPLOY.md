@@ -23,10 +23,10 @@ npm start              # 再启动后端
 
 `npm run build` 等价于依次执行：
 
-| 工作区 | 命令 | 产物 |
+| 步骤 | 命令 | 产物 |
 | --- | --- | --- |
-| `server` | `go build ./cmd/cert-monitor` | `server/bin/cert-monitor`（Windows 上带 `.exe`） |
-| `web` | `vite build` | `web/dist/` |
+| 后端 | `npm run build:server`（`go build ./cmd/cert-monitor`） | `server/bin/cert-monitor`（Windows 上带 `.exe`） |
+| 前端 | `npm run build --workspace web`（`vite build`） | `web/dist/` |
 
 校验产物是否齐全：
 
@@ -119,9 +119,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-task.ps1 -Uninstall
 Linux 上不要用 `run-server.sh` 那套自带守护的脚本——**systemd 本身就提供进程守护与日志轮转**，
 用它更干净：崩溃自动重启由 `Restart=always` 负责，日志直接进 journald（不用自己切文件）。
 
-> 约束：服务器侧**只获取源码**（`git clone` 或拷贝源码），不自动安装 Go / Node.js、
-> 不执行 `npm install`、不下载任何二进制包。以下部署脚本均不联网拉取源码之外的东西；
-> 构建所需的工具链与依赖请预先装在构建机上。
+> 服务器侧只部署源码与构建产物，不自动安装工具链或下载二进制包。
+> 构建所需的 Go / Node.js 工具链与依赖请预先装在构建机上。
 
 ##### 第 1 步：构建产物并放到机器上
 
@@ -150,9 +149,8 @@ sudo cp -r <构建机>/web/dist /opt/cert-monitor/web/dist
 
 ```bash
 cd /opt/cert-monitor
-sudo ./deploy/install-systemd.sh                 # 建账户、放 unit、授权数据目录、启用并启动
+sudo ./deploy/install-systemd.sh                 # 建账户、生成 unit、授权数据目录、启用并启动
 sudo ./deploy/install-systemd.sh --with-timer    # 顺带装每日凌晨 3 点的备份定时任务（systemd timer）
-sudo ./deploy/install-systemd.sh --with-cron     # 顺带装每日备份定时任务（老式 crontab）
 ```
 
 脚本做的事：
@@ -163,10 +161,12 @@ sudo ./deploy/install-systemd.sh --with-cron     # 顺带装每日备份定时�
 | 服务账户 | 建系统账户 `certmon`（nologin 登录） |
 | 数据目录 | 建 `/opt/cert-monitor/data` 并授权给该账户 |
 | 环境变量 | 生成应用目录内的 `$APP_DIR/cert-monitor.env`（已存在则保留并校正数据路径），权限 640 |
-| unit 文件 | 装到 `/etc/systemd/system/cert-monitor.service`，路径按实际目录改写 |
-| 备份定时 | `--with-timer` 时启用 `cert-monitor-backup.timer`；`--with-cron` 时加一条 `0 3 * * *` 的 crontab |
+| unit 文件 | 在 `$APP_DIR/systemd/` 生成 unit 并按实际目录改写路径，用 `systemctl link` 注册；`/etc/systemd/system` 下只由 systemd 建立指向该文件的软链 |
+| 备份定时 | `--with-timer` 时在 `$APP_DIR/systemd/` 生成备份 unit/timer 并启用 |
 
-卸载：`sudo ./deploy/install-systemd.sh --uninstall`（停服务、删 unit，**保留应用目录内的 env 与数据**）。
+所有配置文件与数据均位于应用目录 `$APP_DIR` 内；卸载时只解除 systemd 注册，不删除应用目录中的文件。
+
+卸载：`sudo ./deploy/install-systemd.sh --uninstall`（停服务、解除 systemd 注册，**保留应用目录内的 unit、env 与数据**）。
 
 ##### 第 3 步：改配置
 
@@ -177,8 +177,7 @@ sudo systemctl restart cert-monitor.service
 
 #### 用 Release 压缩包安装（无需 Go / Node）
 
-从 [Releases](https://github.com/WMD001/cert-monitor/releases) **手工上传** `cert-monitor-linux.tar.gz` 到服务器
-（脚本只安装本地包内文件，不联网拉取任何内容）：
+从 [Releases](https://github.com/WMD001/cert-monitor/releases) 获取 `cert-monitor-linux.tar.gz` 并上传到服务器：
 
 ```bash
 tar -xzf cert-monitor-linux.tar.gz
@@ -188,11 +187,12 @@ sudo ./install-service.sh
 ```
 
 脚本按 CPU 架构选用包内 amd64 / arm64 的 Linux 静态二进制，自动创建 `certmon` 账户，
-把二进制、`web/dist`、env 配置与 `data/` 全部放进应用目录，仅把 unit 写到
-`/etc/systemd/system/cert-monitor.service` 并启用启动；运行时不需要 Node.js / Go / gcc。
+把二进制、`web/dist`、env 配置、systemd unit 与 `data/` 全部放进应用目录，
+再用 `systemctl link` 指向应用目录内的 unit 启用启动；运行时不需要 Node.js / Go / gcc。
+`/etc/systemd/system` 下只由 systemctl 建立软链接，不写配置文件。
 仓库中对应脚本为 `deploy/install-service.sh` 与 `deploy/uninstall-service.sh`。
 
-卸载：`sudo ./uninstall-service.sh`（停服并移除 unit，保留应用目录内的 env 与数据）。
+卸载：`sudo ./uninstall-service.sh`（停服并解除 systemd 注册，保留应用目录内的 unit、env 与数据）。
 
 #### 日常运维命令
 
@@ -220,7 +220,7 @@ systemctl start cert-monitor-backup.service       # 立刻手动备份一次
   `sudo semanage fcontext -a -t var_lib_t '/opt/cert-monitor/data(/.*)?' && sudo restorecon -Rv /opt/cert-monitor/data`。
 - **备份**：`--with-timer` 装的定时任务等价于每天凌晨 3 点执行
   `/usr/bin/node /opt/cert-monitor/scripts/backup.mjs --keep 14`，
-  备份落在 `data/backups/`，只保留最近 14 份。恢复步骤见第 4 节。
+  备份落在 `$APP_DIR/data/backups/`，只保留最近 14 份。恢复步骤见第 4 节。
 
 ---
 
@@ -232,7 +232,7 @@ systemctl start cert-monitor-backup.service       # 立刻手动备份一次
 | `HOST` | `127.0.0.1` | 监听地址；需要内网访问时设为 `0.0.0.0` |
 | `DATA_DIR` | `<仓库>/data` | 数据目录（日志、备份、pid 文件都在这里） |
 | `DB_PATH` | `<DATA_DIR>/cert-monitor.db` | SQLite 数据库文件路径 |
-| `LOG_LEVEL` | `info` | 日志级别（`fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent`），语义与原 pino 版本一致。低于该级别的日志不输出 |
+| `LOG_LEVEL` | `info` | 日志级别（`fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent`），低于该级别的日志不输出 |
 | `BASE_URL` | 空 | 对外可访问的站点根地址，用于通知消息里附带回到面板的链接，例如 `http://127.0.0.1:7071`；留空则不带链接 |
 | `ALLOW_PRIVATE_TARGETS` | `true` | 是否允许检测内网/私网地址；对外开放时应设为 `false` |
 | `CORS_ORIGINS` | 空 | 允许跨域访问的来源白名单，多个用逗号分隔；留空即完全关闭 CORS |
@@ -285,8 +285,8 @@ npm start
 # 保留最近 30 份
 .\scripts\backup.ps1 -Keep 30
 
-# 指定输出路径
-.\scripts\backup.ps1 -Out D:\backup\cert-monitor-2026-12-25.db
+# 指定输出路径（默认就在应用目录的 data\backups 下）
+.\scripts\backup.ps1 -Out .\data\backups\cert-monitor-2026-12-25.db
 ```
 
 Linux / macOS：
@@ -294,13 +294,13 @@ Linux / macOS：
 ```bash
 ./scripts/backup.sh
 ./scripts/backup.sh --keep 30
-./scripts/backup.sh --out /var/backups/cert-monitor.db
+./scripts/backup.sh --out ./data/backups/cert-monitor-manual.db
 ```
 
 也可以直接调用 Node 脚本（零依赖，`scripts/backup.mjs`）：
 
 ```bash
-node scripts/backup.mjs --keep 30 --out /path/to/backup.db
+node scripts/backup.mjs --keep 30 --out ./data/backups/cert-monitor-manual.db
 ```
 
 脚本要点：
@@ -328,10 +328,10 @@ data/backups/cert-monitor-20261225-151834.db   53 KB   完整性 ok
 Get-NetTCPConnection -LocalPort 7071 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess }
 
 # 2) 备份当前库（保险起见，可选）
-.\scripts\backup.ps1 -Out D:\backup\before-restore.db
+.\scripts\backup.ps1 -Out .\data\backups\before-restore.db
 
 # 3) 用备份覆盖数据库文件，并清掉残留的 WAL/SHM
-$backup = 'D:\workspace_owner\monitor\data\backups\cert-monitor-20261225-151834.db'
+$backup = '.\data\backups\cert-monitor-20261225-151834.db'
 Copy-Item $backup '.\data\cert-monitor.db' -Force
 Remove-Item '.\data\cert-monitor.db-wal','.\data\cert-monitor.db-shm' -ErrorAction SilentlyContinue
 
@@ -447,7 +447,7 @@ curl http://127.0.0.1:7071/api/health
 | **服务进程莫名退出** | 看 `data/logs/server-YYYY-MM-DD.log` 末尾；守护脚本会自动重启（首次间隔 10 秒，之后递增）。频繁重启说明有崩溃，请看 `server-error-*.log`。 |
 | **备份不完整 / 恢复后数据缺失** | 备份必须用 `VACUUM INTO`（脚本已封装），不要手工复制 `.db`；恢复前必须停服，并删除残留的 `-wal`/`-shm` 文件。 |
 | **守护脚本报「未找到前端构建产物」** | 先在项目根目录执行 `npm run build`（会同时编译后端二进制），再启动。 |
-| **日志太吵** | 把 `LOG_LEVEL` 设成 `warn` 或 `error`。Go 版每条 HTTP 请求会记一行 info（与原 pino 版本一致），Prometheus 抓 `/metrics` 也会被记下来。 |
+| **日志太吵** | 把 `LOG_LEVEL` 设成 `warn` 或 `error`。每条 HTTP 请求会记一行 info，Prometheus 抓 `/metrics` 也会被记下来。 |
 
 ---
 
@@ -458,9 +458,11 @@ curl http://127.0.0.1:7071/api/health
 换成桩，然后检查：
 
 - 所有保留 shell 脚本的语法
-- `install-systemd.sh --with-timer` 渲染出来的 unit 内容（应用目录、env 文件路径、
-  可写目录、服务账户、`ExecStart` 路径）与 `systemctl` 调用顺序
-- 部署脚本不包含 `curl` / `wget` / 包管理器 / `npm` 等自动下载与安装动作
+- `install-systemd.sh --with-timer` 在应用目录生成的 unit 内容（工作目录、env 文件路径、
+  可写目录、服务账户、`ExecStart` 路径）与 `systemctl link` / `enable` 调用顺序
+- Release 包 `install-service.sh` 与两个卸载脚本的行为（unit/env 保留在应用目录内）
+- 部署脚本不包含 `curl` / `wget` / 包管理器 / `npm` 等自动下载与安装动作，
+  也不包含 `crontab` 或 `/etc` 下的配置文件路径
 
 ```bash
 bash tests/linux-install-test.sh
