@@ -1,14 +1,24 @@
-// Package config 负责读取环境变量并给出全局配置。
+// Package config 负责读取并合并全局配置。
 //
-// 配置项与 TypeScript 版保持一一对应（见 README 的「环境变量」表），
-// 这样换后端不用改部署脚本与 systemd 的 env 文件。
+// 配置优先级（由低到高）：内置默认值 < cert-monitor.yml < MON_* 环境变量。
+// 配置文件与环境变量中的名称统一使用 mon 前缀，避免与系统或其他应用的同名变量冲突。
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	// ConfigFileName 默认配置文件名，位于应用目录下。
+	ConfigFileName = "cert-monitor.yml"
+	// EnvPrefix 所有配置环境变量的统一前缀。
+	EnvPrefix = "MON_"
 )
 
 // Scheduler 调度相关参数。
@@ -37,7 +47,7 @@ type Defaults struct {
 type Security struct {
 	// AllowPrivateTargets 是否允许检测内网/私网地址
 	AllowPrivateTargets bool
-	// CorsOrigins 允许跨域访问的来源白名单，空表示完全关闭跨域
+	// CorsOrigins 允许跨域访问的来源白名单，空表示完全关闭
 	CorsOrigins []string
 }
 
@@ -52,12 +62,14 @@ type Retention struct {
 
 // Notifier 通知发送相关参数。
 type Notifier struct {
-	// EmailTimeoutMs 邮件渠道的连接与收发超时（毫秒）
+	// EmailTimeoutMs 邮件渠道的连接与收发超时
 	EmailTimeoutMs int
 }
 
 // Config 全局配置。
 type Config struct {
+	// ConfigFile 实际加载的配置文件路径，空表示仅使用内置默认值
+	ConfigFile string
 	// Host 监听地址，默认仅本机
 	Host string
 	// Port 监听端口
@@ -80,77 +92,207 @@ type Config struct {
 	Notifier  Notifier
 }
 
-// Get 返回全局配置（每次调用重新读取环境变量，方便测试时切换）。
+// Get 返回全局配置（每次调用重新读取，方便测试时切换）。
+// 配置文件解析失败时忽略错误并返回内置默认值，供仅依赖环境变量的场景使用。
 func Get() *Config {
-	repoRoot := findRepoRoot()
-
-	dataDir := os.Getenv("DATA_DIR")
-	if dataDir == "" {
-		dataDir = filepath.Join(repoRoot, "data")
+	cfg, err := Load("")
+	if err != nil {
+		return defaults()
 	}
-	dataDir = resolvePath(dataDir)
+	return cfg
+}
 
-	dbPath := os.Getenv("DB_PATH")
-	if dbPath == "" {
-		dbPath = filepath.Join(dataDir, "cert-monitor.db")
+// Load 按「内置默认值 → YAML 配置文件 → MON_* 环境变量」的顺序加载配置。
+// configPath 为空时按默认规则查找应用目录下的 cert-monitor.yml；文件不存在不视为错误。
+func Load(configPath string) (*Config, error) {
+	cfg := defaults()
+	if configPath == "" {
+		configPath = resolveConfigFile()
 	}
-	dbPath = resolvePath(dbPath)
-
-	webDist := os.Getenv("WEB_DIST")
-	if webDist == "" {
-		webDist = filepath.Join(repoRoot, "web", "dist")
+	if configPath != "" {
+		values, err := readYAML(configPath)
+		if err != nil {
+			return nil, err
+		}
+		cfg.ConfigFile = configPath
+		// 未显式指定数据目录时，默认放在配置文件所在目录下
+		cfg.DataDir = filepath.Join(filepath.Dir(configPath), "data")
+		applyValues(cfg, values)
 	}
-	webDist = resolvePath(webDist)
+	applyEnv(cfg)
 
+	if cfg.DataDir == "" {
+		cfg.DataDir = filepath.Join(findRepoRoot(), "data")
+	}
+	if cfg.DBPath == "" {
+		cfg.DBPath = filepath.Join(cfg.DataDir, "cert-monitor.db")
+	}
+	if cfg.WebDist == "" {
+		cfg.WebDist = filepath.Join(findRepoRoot(), "web", "dist")
+	}
+	cfg.DataDir = resolvePath(cfg.DataDir)
+	cfg.DBPath = resolvePath(cfg.DBPath)
+	cfg.WebDist = resolvePath(cfg.WebDist)
+	return cfg, nil
+}
+
+// defaults 返回内置默认配置。
+func defaults() *Config {
 	return &Config{
-		Host:     envString("HOST", "127.0.0.1"),
-		Port:     envInt("PORT", 7071),
-		DataDir:  dataDir,
-		DBPath:   dbPath,
-		WebDist:  webDist,
-		BaseURL:  envString("BASE_URL", ""),
-		LogLevel: envString("LOG_LEVEL", "info"),
+		Host:     "127.0.0.1",
+		Port:     7071,
+		BaseURL:  "",
+		LogLevel: "info",
 
 		Scheduler: Scheduler{
-			TickMs:      envInt("SCHEDULER_TICK_MS", 30_000),
-			Concurrency: envInt("CHECK_CONCURRENCY", 10),
-			TimeoutMs:   envInt("CHECK_TIMEOUT_MS", 10_000),
+			TickMs:      30_000,
+			Concurrency: 10,
+			TimeoutMs:   10_000,
 			JitterRatio: 0.1,
 		},
 		Defaults: Defaults{
-			Port:             envInt("DEFAULT_PORT", 443),
-			FrequencyMinutes: envInt("DEFAULT_FREQUENCY_MINUTES", 1440),
+			Port:             443,
+			FrequencyMinutes: 1440,
 			Thresholds:       []int{30, 15, 7, 3},
 		},
 		Security: Security{
-			AllowPrivateTargets: envBool("ALLOW_PRIVATE_TARGETS", true),
-			CorsOrigins:         splitList(os.Getenv("CORS_ORIGINS")),
+			AllowPrivateTargets: true,
 		},
 		Retention: Retention{
-			CertificatesDays:     envInt("RETENTION_CERTIFICATES_DAYS", 180),
-			EventsDays:           envInt("RETENTION_EVENTS_DAYS", 90),
-			NotificationLogsDays: envInt("RETENTION_NOTIFICATION_LOGS_DAYS", 30),
-			CleanupIntervalMs:    envInt("RETENTION_CLEANUP_INTERVAL_MS", 6*3_600_000),
+			CertificatesDays:     180,
+			EventsDays:           90,
+			NotificationLogsDays: 30,
+			CleanupIntervalMs:    6 * 3_600_000,
 		},
 		Notifier: Notifier{
-			EmailTimeoutMs: envInt("EMAIL_TIMEOUT_MS", 15_000),
+			EmailTimeoutMs: 15_000,
 		},
 	}
 }
 
-func envString(name string, fallback string) string {
-	raw := os.Getenv(name)
-	if raw == "" {
-		return fallback
+// readYAML 读取配置文件并展平成 mon_* 键值对。
+// 同时兼容扁平键（mon_port: 7071）与嵌套键（mon: { port: 7071 }）。
+func readYAML(path string) (map[string]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
-	return raw
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("解析配置文件 %s 失败：%w", path, err)
+	}
+	result := map[string]string{}
+	for key, value := range doc {
+		if key == "mon" {
+			if nested, ok := value.(map[string]any); ok {
+				for subKey, subValue := range nested {
+					result["mon_"+subKey] = stringify(subValue)
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(key, "mon_") {
+			result[key] = stringify(value)
+		}
+	}
+	return result, nil
 }
 
-func envInt(name string, fallback int) int {
-	raw := os.Getenv(name)
-	if raw == "" {
-		return fallback
+// stringify 把 YAML 标量或列表转成统一字符串表示。
+func stringify(value any) string {
+	if value == nil {
+		return ""
 	}
+	switch v := value.(type) {
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			if s := stringify(item); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, ",")
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+// applyValues 把配置键值对应用到 Config，未知键与非法值忽略。
+func applyValues(cfg *Config, values map[string]string) {
+	for key, value := range values {
+		applyValue(cfg, key, value)
+	}
+}
+
+// applyEnv 用 MON_* 环境变量覆盖配置文件中的同名项（mon_port ↔ MON_PORT）。
+func applyEnv(cfg *Config) {
+	for _, key := range configKeys {
+		if raw, ok := os.LookupEnv(strings.ToUpper(key)); ok && raw != "" {
+			applyValue(cfg, key, raw)
+		}
+	}
+}
+
+// configKeys 列出所有受支持的配置键（不含 mon_ 前缀）。
+var configKeys = []string{
+	"mon_host", "mon_port", "mon_data_dir", "mon_db_path", "mon_web_dist",
+	"mon_base_url", "mon_log_level",
+	"mon_scheduler_tick_ms", "mon_check_concurrency", "mon_check_timeout_ms",
+	"mon_default_port", "mon_default_frequency_minutes",
+	"mon_allow_private_targets", "mon_cors_origins",
+	"mon_retention_certificates_days", "mon_retention_events_days",
+	"mon_retention_notification_logs_days", "mon_retention_cleanup_interval_ms",
+	"mon_email_timeout_ms",
+}
+
+func applyValue(cfg *Config, key string, raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	switch key {
+	case "mon_host":
+		cfg.Host = raw
+	case "mon_port":
+		cfg.Port = parseInt(raw, cfg.Port)
+	case "mon_data_dir":
+		cfg.DataDir = raw
+	case "mon_db_path":
+		cfg.DBPath = raw
+	case "mon_web_dist":
+		cfg.WebDist = raw
+	case "mon_base_url":
+		cfg.BaseURL = raw
+	case "mon_log_level":
+		cfg.LogLevel = raw
+	case "mon_scheduler_tick_ms":
+		cfg.Scheduler.TickMs = parseInt(raw, cfg.Scheduler.TickMs)
+	case "mon_check_concurrency":
+		cfg.Scheduler.Concurrency = parseInt(raw, cfg.Scheduler.Concurrency)
+	case "mon_check_timeout_ms":
+		cfg.Scheduler.TimeoutMs = parseInt(raw, cfg.Scheduler.TimeoutMs)
+	case "mon_default_port":
+		cfg.Defaults.Port = parseInt(raw, cfg.Defaults.Port)
+	case "mon_default_frequency_minutes":
+		cfg.Defaults.FrequencyMinutes = parseInt(raw, cfg.Defaults.FrequencyMinutes)
+	case "mon_allow_private_targets":
+		cfg.Security.AllowPrivateTargets = parseBool(raw, cfg.Security.AllowPrivateTargets)
+	case "mon_cors_origins":
+		cfg.Security.CorsOrigins = splitList(raw)
+	case "mon_retention_certificates_days":
+		cfg.Retention.CertificatesDays = parseInt(raw, cfg.Retention.CertificatesDays)
+	case "mon_retention_events_days":
+		cfg.Retention.EventsDays = parseInt(raw, cfg.Retention.EventsDays)
+	case "mon_retention_notification_logs_days":
+		cfg.Retention.NotificationLogsDays = parseInt(raw, cfg.Retention.NotificationLogsDays)
+	case "mon_retention_cleanup_interval_ms":
+		cfg.Retention.CleanupIntervalMs = parseInt(raw, cfg.Retention.CleanupIntervalMs)
+	case "mon_email_timeout_ms":
+		cfg.Notifier.EmailTimeoutMs = parseInt(raw, cfg.Notifier.EmailTimeoutMs)
+	}
+}
+
+func parseInt(raw string, fallback int) int {
 	parsed, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil {
 		return fallback
@@ -158,12 +300,8 @@ func envInt(name string, fallback int) int {
 	return parsed
 }
 
-func envBool(name string, fallback bool) bool {
-	raw := os.Getenv(name)
-	if raw == "" {
-		return fallback
-	}
-	switch strings.ToLower(raw) {
+func parseBool(raw string, fallback bool) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "true":
 		return true
 	case "0", "false":
@@ -198,12 +336,45 @@ func resolvePath(path string) string {
 	return abs
 }
 
+// resolveConfigFile 按以下顺序查找默认配置文件：
+// MON_CONFIG_FILE -> 当前工作目录 -> 可执行文件所在目录及其上级。
+func resolveConfigFile() string {
+	if explicit := os.Getenv(EnvPrefix + "CONFIG_FILE"); explicit != "" {
+		return resolvePath(explicit)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		if candidate := filepath.Join(wd, ConfigFileName); fileExists(candidate) {
+			return candidate
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		for i := 0; i < 4; i++ {
+			candidate := filepath.Join(dir, ConfigFileName)
+			if fileExists(candidate) {
+				return candidate
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	return ""
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
 // findRepoRoot 定位仓库根目录。
 //
-// 依次尝试：REPO_ROOT 环境变量 -> 可执行文件所在目录往上找 -> 当前工作目录往上找。
+// 依次尝试：MON_REPO_ROOT 环境变量 -> 可执行文件所在目录往上找 -> 当前工作目录往上找。
 // 判据是根目录下存在 web/ 目录（server/ 里没有）。
 func findRepoRoot() string {
-	if explicit := os.Getenv("REPO_ROOT"); explicit != "" {
+	if explicit := os.Getenv(EnvPrefix + "REPO_ROOT"); explicit != "" {
 		return resolvePath(explicit)
 	}
 

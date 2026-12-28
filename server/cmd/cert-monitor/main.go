@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
@@ -22,7 +23,11 @@ import (
 )
 
 func main() {
-	cfg := config.Get()
+	cfg, err := config.Load("")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "加载配置失败：%v\n", err)
+		os.Exit(1)
+	}
 	logging.SetLevel(logging.ParseLevel(cfg.LogLevel))
 
 	db, err := store.Open(cfg.DBPath)
@@ -57,6 +62,11 @@ func main() {
 		}
 	}()
 
+	configSource := cfg.ConfigFile
+	if configSource == "" {
+		configSource = "内置默认值"
+	}
+	logging.Infof("配置文件：%s", configSource)
 	logging.Infof("证书监控服务已启动 http://%s:%d（数据库：%s）", cfg.Host, cfg.Port, cfg.DBPath)
 	logging.Infof("数据保留策略：\n%s", store.DescribeRetention(store.RetentionOptions{
 		CertificatesDays:     cfg.Retention.CertificatesDays,

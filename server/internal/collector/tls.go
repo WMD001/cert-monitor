@@ -53,7 +53,7 @@ type Result struct {
 
 // CollectCertificate 建立一次 TLS 握手并抓取服务端证书链。
 //
-// defaultAllowPrivate 是全局的 ALLOW_PRIVATE_TARGETS 配置，
+// defaultAllowPrivate 是全局的 mon_allow_private_targets 配置，
 // target.AllowPrivate 非 nil 时以它为准。
 func CollectCertificate(target Target, timeoutMs int, defaultAllowPrivate bool) Result {
 	allowPrivate := defaultAllowPrivate

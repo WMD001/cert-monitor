@@ -156,7 +156,7 @@ func (s *Server) withRecovery(next http.Handler) http.Handler {
 
 // withRequestLog 记录每条请求的完成情况（方法、路径、状态码、耗时）。
 //
-// 级别为 info，LOG_LEVEL 设成 warn 以上即可关掉；Prometheus 抓 /metrics 也会记一行。
+// 级别为 info，mon_log_level 设成 warn 以上即可关掉；Prometheus 抓 /metrics 也会记一行。
 func (s *Server) withRequestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
@@ -185,7 +185,7 @@ func (r *statusRecorder) WriteHeader(status int) {
 // CORS 默认关闭：本机自用时前后端同源，不需要跨域。
 // 之前的 `origin: true` 等于允许任意网站的脚本读写这个接口，
 // 运营者访问的任意网页都能读走监控数据（往往含内网域名）并创建监控项。
-// 确需跨域时用 CORS_ORIGINS 指定来源白名单。
+// 确需跨域时用 mon_cors_origins 指定来源白名单。
 func (s *Server) withCORS(next http.Handler) http.Handler {
 	origins := s.cfg.Security.CorsOrigins
 

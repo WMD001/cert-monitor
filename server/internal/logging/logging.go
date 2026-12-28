@@ -2,7 +2,7 @@
 //
 // 级别语义与 pino 一致（TypeScript 版后端用的就是 pino）：
 // trace < debug < info < warn < error < fatal < silent。
-// 低于当前级别的日志会被直接丢弃，因此 LOG_LEVEL 能真正控制日志量。
+// 低于当前级别的日志会被直接丢弃，因此 mon_log_level 能真正控制日志量。
 //
 // 输出流向：debug / info 走 stdout，warn / error / fatal 走 stderr，
 // 守护脚本会把两者分别落到 server-YYYY-MM-DD.log 与 server-error-YYYY-MM-DD.log。

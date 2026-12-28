@@ -43,10 +43,10 @@ func newTestServer(t *testing.T) (*httptest.Server, *store.DB) {
 	t.Helper()
 
 	// 配置只影响路径与开关，这里全部指向临时目录，避免碰到真实数据
-	t.Setenv("DATA_DIR", t.TempDir())
-	t.Setenv("DB_PATH", filepath.Join(t.TempDir(), "cert-monitor.db"))
-	t.Setenv("WEB_DIST", t.TempDir())
-	t.Setenv("ALLOW_PRIVATE_TARGETS", "false")
+	t.Setenv("MON_DATA_DIR", t.TempDir())
+	t.Setenv("MON_DB_PATH", filepath.Join(t.TempDir(), "cert-monitor.db"))
+	t.Setenv("MON_WEB_DIST", t.TempDir())
+	t.Setenv("MON_ALLOW_PRIVATE_TARGETS", "false")
 
 	cfg := config.Get()
 
