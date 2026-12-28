@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Linux 服务安装脚本（适用于发布压缩包解压后的目录，不联网拉取任何内容）。
 #
-# 把压缩包内的 Linux 二进制、前端静态资源、env 配置与数据目录全部安装到 APP_DIR，
-# 仅在 /etc/systemd/system 写入 systemd unit（systemctl 接管的必需位置），
-# 并启用启动 cert-monitor.service。
+# 把压缩包内的 Linux 二进制、前端静态资源、env 配置、systemd unit 与数据目录
+# 全部安装到 APP_DIR，并用 systemctl link 指向应用目录内的 unit 启用服务。
+# /etc/systemd/system 下仅由 systemctl 建立指向应用目录 unit 的软链接。
 # 运行时只需操作系统，不依赖 Node.js / Go / gcc。
 #
 # 用法：
@@ -13,16 +13,15 @@
 # 可用环境变量覆盖：
 #   APP_DIR=/opt/cert-monitor             安装目录（默认在 /opt 或 /srv 下）
 #   SERVICE_USER=certmon                  服务账户名（不存在时自动创建）
-#   SYSTEMD_UNIT_DIR=/etc/systemd/system  unit 文件目录（systemd 要求）
 #   ALLOWED_APP_DIR_PREFIXES="/opt /srv"  允许的 APP_DIR 前缀（对应 unit 的 ProtectHome）
 
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/cert-monitor}"
 SERVICE_USER="${SERVICE_USER:-certmon}"
-SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 ALLOWED_APP_DIR_PREFIXES="${ALLOWED_APP_DIR_PREFIXES:-/opt /srv}"
-UNIT_FILE="$SYSTEMD_UNIT_DIR/cert-monitor.service"
+UNIT_DIR="$APP_DIR/systemd"
+UNIT_FILE="$UNIT_DIR/cert-monitor.service"
 ENV_FILE="$APP_DIR/cert-monitor.env"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -120,9 +119,9 @@ fi
 chmod 640 "$ENV_FILE"
 chown root:"$SERVICE_USER" "$ENV_FILE"
 
-# ---------------------------------------------------------------- systemd unit
-echo "==> 安装 systemd unit"
-mkdir -p "$SYSTEMD_UNIT_DIR"
+# ---------------------------------------------------------------- systemd unit（生成在应用目录内）
+echo "==> 在应用目录生成 systemd unit：$UNIT_DIR"
+mkdir -p "$UNIT_DIR"
 EXEC_START="$APP_DIR/server/bin/cert-monitor"
 case "$EXEC_START" in *" "*) EXEC_START="\"$EXEC_START\"" ;; esac
 
@@ -166,6 +165,7 @@ WantedBy=multi-user.target
 EOF
 chmod 644 "$UNIT_FILE"
 
+systemctl link "$UNIT_FILE"
 systemctl daemon-reload
 echo "==> 启用并启动服务"
 systemctl enable --now cert-monitor.service
@@ -184,5 +184,5 @@ echo "完成。常用命令："
 echo "  systemctl status cert-monitor.service      查看状态"
 echo "  systemctl restart cert-monitor.service     重启"
 echo "  journalctl -u cert-monitor.service -f      看实时日志"
-echo "  改配置：vi $ENV_FILE && systemctl restart cert-monitor.service"
+echo "  改配置：vi $ENV_FILE（或 vi $UNIT_FILE）后 systemctl restart cert-monitor.service"
 echo "  卸载：sudo ./uninstall-service.sh"

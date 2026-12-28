@@ -16,7 +16,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SANDBOX="${TMPDIR:-/tmp}/cert-monitor-install-test"
 STUB_DIR="$SANDBOX/stubs"
 APP_DIR="$SANDBOX/opt/cert-monitor"
-UNIT_DIR="$SANDBOX/units"
+UNIT_DIR="$APP_DIR/systemd"
 ENV_FILE="$APP_DIR/cert-monitor.env"
 LOG="$SANDBOX/stub.log"
 
@@ -76,7 +76,6 @@ chmod +x "$STUB_DIR"/*
 export PATH="$STUB_DIR:$PATH"
 export STUB_LOG="$LOG"
 export ALLOWED_APP_DIR_PREFIXES="$SANDBOX/opt"
-export SYSTEMD_UNIT_DIR="$UNIT_DIR"
 
 # ---------------------------------------------------------------- 准备被测脚本的依赖
 
@@ -122,17 +121,21 @@ contains "备份 unit 用了自定义保留份数" "$BACKUP_UNIT" "--keep 30"
 if [ -f "$ENV_FILE" ]; then pass "env 文件位于应用目录内"; else fail "env 文件位于应用目录内（未找到：$ENV_FILE）"; fi
 contains "env 文件里的 DATA_DIR 指向实际数据目录" "$ENVFILE" "DATA_DIR=$APP_DIR/data"
 
+UNIT_FILE="$UNIT_DIR/cert-monitor.service"
+if [ -f "$UNIT_FILE" ]; then pass "主 unit 文件位于应用目录内"; else fail "主 unit 文件位于应用目录内（未找到：$UNIT_FILE）"; fi
+contains "通过 systemctl link 注册应用目录内的 unit" "$CALLS" "systemctl link $UNIT_FILE"
 contains "调用了 daemon-reload" "$CALLS" "systemctl daemon-reload"
 contains "调用了 enable" "$CALLS" "systemctl enable cert-monitor.service"
 contains "调用了 restart" "$CALLS" "systemctl restart cert-monitor.service"
 contains "调用了 is-active 检查" "$CALLS" "systemctl is-active --quiet cert-monitor.service"
 contains "启用了备份 timer" "$CALLS" "systemctl enable --now cert-monitor-backup.timer"
 contains "建了服务账户" "$CALLS" "useradd --system"
+not_contains "没有写系统 crontab" "$CALLS" "crontab"
 
-# ---------------------------------------------------------------- 3. 禁止自动拉取源码之外的东西
+# ---------------------------------------------------------------- 3. 禁止自动拉取源码之外的东西与写外部配置
 
 echo
-echo "[3] 部署脚本不包含自动下载动作"
+echo "[3] 部署脚本不包含自动下载动作或应用目录外的配置写入"
 
 for f in deploy/install-systemd.sh deploy/install-service.sh deploy/uninstall-service.sh scripts/run-server.sh; do
   if grep -vE '^[[:space:]]*(#|echo)' "$REPO_ROOT/$f" | grep -qE '(^|[^[:alnum:]_])(curl|wget|apt-get|apt|dnf|yum|apk|pacman|zypper|npm|go install|Invoke-WebRequest|irm)([^[:alnum:]_]|$)'; then
@@ -140,7 +143,46 @@ for f in deploy/install-systemd.sh deploy/install-service.sh deploy/uninstall-se
   else
     pass "$f 不自动下载工具链或依赖"
   fi
+  if grep -vE '^[[:space:]]*(#|echo)' "$REPO_ROOT/$f" | grep -qE '(^|[^[:alnum:]_])(crontab|/etc/cert-monitor|/etc/systemd/system)([^[:alnum:]_]|$)'; then
+    fail "$f 含应用目录外的配置路径或 crontab"
+  else
+    pass "$f 不写应用目录外的配置文件"
+  fi
 done
+
+# ---------------------------------------------------------------- 4. Release 包安装与卸载
+
+echo
+echo "[4] install-service.sh 与 uninstall-service.sh"
+RELEASE_DIR="$SANDBOX/release-pkg"
+RELEASE_APP="$SANDBOX/opt/release-app"
+mkdir -p "$RELEASE_DIR/bin" "$RELEASE_DIR/web/dist" "$RELEASE_APP"
+printf '\x7fELF fake binary' > "$RELEASE_DIR/bin/cert-monitor-amd64"
+printf '<!doctype html><html></html>\n' > "$RELEASE_DIR/web/dist/index.html"
+cp "$REPO_ROOT/deploy/cert-monitor.env.example" "$RELEASE_DIR/"
+cp "$REPO_ROOT/deploy/install-service.sh" "$REPO_ROOT/deploy/uninstall-service.sh" "$RELEASE_DIR/"
+
+OUT="$(APP_DIR="$RELEASE_APP" bash "$RELEASE_DIR/install-service.sh" 2>&1)"
+check "install-service.sh 退出码为 0" "$?" "0"
+REL_UNIT="$RELEASE_APP/systemd/cert-monitor.service"
+REL_ENV="$RELEASE_APP/cert-monitor.env"
+if [ -f "$REL_UNIT" ]; then pass "Release unit 位于应用目录内"; else fail "Release unit 位于应用目录内（未找到：$REL_UNIT）"; fi
+REL_UNIT_CONTENT="$(cat "$REL_UNIT" 2>/dev/null)"
+contains "Release unit 指向应用目录内的 env" "$REL_UNIT_CONTENT" "EnvironmentFile=$REL_ENV"
+contains "Release unit 指向应用目录内的数据目录" "$REL_UNIT_CONTENT" "ReadWritePaths=$RELEASE_APP/data"
+contains "Release 安装通过 systemctl link 注册" "$(cat "$LOG")" "systemctl link $REL_UNIT"
+
+: > "$LOG"
+OUT="$(APP_DIR="$RELEASE_APP" bash "$RELEASE_DIR/uninstall-service.sh" 2>&1)"
+check "uninstall-service.sh 退出码为 0" "$?" "0"
+contains "卸载时解除 systemd 注册" "$(cat "$LOG")" "systemctl unlink cert-monitor.service"
+if [ -f "$REL_UNIT" ] && [ -f "$REL_ENV" ]; then pass "卸载保留应用目录内的 unit 与 env"; else fail "卸载保留应用目录内的 unit 与 env"; fi
+
+: > "$LOG"
+OUT="$(APP_DIR="$APP_DIR" bash "$REPO_ROOT/deploy/install-systemd.sh" --uninstall 2>&1)"
+check "install-systemd.sh --uninstall 退出码为 0" "$?" "0"
+contains "源码部署卸载时解除 systemd 注册" "$(cat "$LOG")" "systemctl unlink cert-monitor.service"
+if [ -f "$UNIT_FILE" ] && [ -f "$ENV_FILE" ]; then pass "源码部署卸载保留应用目录内的 unit 与 env"; else fail "源码部署卸载保留应用目录内的 unit 与 env"; fi
 
 # ---------------------------------------------------------------- 汇总
 
