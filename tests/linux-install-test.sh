@@ -17,7 +17,7 @@ SANDBOX="${TMPDIR:-/tmp}/cert-monitor-install-test"
 STUB_DIR="$SANDBOX/stubs"
 APP_DIR="$SANDBOX/opt/cert-monitor"
 UNIT_DIR="$APP_DIR/systemd"
-ENV_FILE="$APP_DIR/cert-monitor.env"
+CONFIG_FILE="$APP_DIR/cert-monitor.yml"
 LOG="$SANDBOX/stub.log"
 
 PASS=0
@@ -98,28 +98,28 @@ done
 
 echo
 echo "[2] install-systemd.sh --with-timer"
-OUT="$(cd "$REPO_ROOT" && APP_DIR="$APP_DIR" SERVICE_USER=certmon BACKUP_KEEP=30 \
+OUT="$(cd "$REPO_ROOT" && APP_DIR="$APP_DIR" SERVICE_USER=certmon MON_BACKUP_KEEP=30 \
   bash deploy/install-systemd.sh --with-timer 2>&1)"
 check "退出码为 0" "$?" "0"
 
 UNIT="$(cat "$UNIT_DIR/cert-monitor.service" 2>/dev/null)"
 BACKUP_UNIT="$(cat "$UNIT_DIR/cert-monitor-backup.service" 2>/dev/null)"
-ENVFILE="$(cat "$ENV_FILE" 2>/dev/null)"
+CONFIGFILE="$(cat "$CONFIG_FILE" 2>/dev/null)"
 CALLS="$(cat "$LOG" 2>/dev/null)"
 
 contains "主 unit 指向实际应用目录" "$UNIT" "WorkingDirectory=$APP_DIR"
 contains "主 unit 用的是 Go 可执行文件" "$UNIT" "ExecStart=$APP_DIR/server/bin/cert-monitor"
-contains "主 unit 指向应用目录内的 env 文件" "$UNIT" "EnvironmentFile=$ENV_FILE"
+contains "主 unit 指向应用目录内的 YAML 配置" "$UNIT" "Environment=MON_CONFIG_FILE=$CONFIG_FILE"
 contains "主 unit 只放行 data 目录可写" "$UNIT" "ReadWritePaths=$APP_DIR/data"
 contains "主 unit 使用服务账户" "$UNIT" "User=certmon"
-not_contains "unit 里没有残留默认 env 路径" "$UNIT" "EnvironmentFile=/etc/cert-monitor"
+not_contains "unit 里没有残留 EnvironmentFile" "$UNIT" "EnvironmentFile="
 
 contains "备份 unit 指向实际应用目录" "$BACKUP_UNIT" "WorkingDirectory=$APP_DIR"
-contains "备份 unit 指向应用目录内的 env 文件" "$BACKUP_UNIT" "EnvironmentFile=$ENV_FILE"
+contains "备份 unit 指向应用目录内的 YAML 配置" "$BACKUP_UNIT" "Environment=MON_CONFIG_FILE=$CONFIG_FILE"
 contains "备份 unit 用了自定义保留份数" "$BACKUP_UNIT" "--keep 30"
 
-if [ -f "$ENV_FILE" ]; then pass "env 文件位于应用目录内"; else fail "env 文件位于应用目录内（未找到：$ENV_FILE）"; fi
-contains "env 文件里的 DATA_DIR 指向实际数据目录" "$ENVFILE" "DATA_DIR=$APP_DIR/data"
+if [ -f "$CONFIG_FILE" ]; then pass "YAML 配置位于应用目录内"; else fail "YAML 配置位于应用目录内（未找到：$CONFIG_FILE）"; fi
+contains "YAML 里的 mon_data_dir 指向实际数据目录" "$CONFIGFILE" "mon_data_dir: $APP_DIR/data"
 
 UNIT_FILE="$UNIT_DIR/cert-monitor.service"
 if [ -f "$UNIT_FILE" ]; then pass "主 unit 文件位于应用目录内"; else fail "主 unit 文件位于应用目录内（未找到：$UNIT_FILE）"; fi
@@ -157,32 +157,35 @@ echo "[4] install-service.sh 与 uninstall-service.sh"
 RELEASE_DIR="$SANDBOX/release-pkg"
 RELEASE_APP="$SANDBOX/opt/release-app"
 mkdir -p "$RELEASE_DIR/bin" "$RELEASE_DIR/web/dist" "$RELEASE_APP"
-printf '\x7fELF fake binary' > "$RELEASE_DIR/bin/cert-monitor-amd64"
+printf '\x7fELF fake binary' > "$RELEASE_DIR/bin/cert-monitor"
 printf '<!doctype html><html></html>\n' > "$RELEASE_DIR/web/dist/index.html"
-cp "$REPO_ROOT/deploy/cert-monitor.env.example" "$RELEASE_DIR/"
+cp "$REPO_ROOT/deploy/cert-monitor.yml.example" "$RELEASE_DIR/"
 cp "$REPO_ROOT/deploy/install-service.sh" "$REPO_ROOT/deploy/uninstall-service.sh" "$RELEASE_DIR/"
 
 OUT="$(APP_DIR="$RELEASE_APP" bash "$RELEASE_DIR/install-service.sh" 2>&1)"
 check "install-service.sh 退出码为 0" "$?" "0"
 REL_UNIT="$RELEASE_APP/systemd/cert-monitor.service"
-REL_ENV="$RELEASE_APP/cert-monitor.env"
+REL_CONFIG="$RELEASE_APP/cert-monitor.yml"
 if [ -f "$REL_UNIT" ]; then pass "Release unit 位于应用目录内"; else fail "Release unit 位于应用目录内（未找到：$REL_UNIT）"; fi
 REL_UNIT_CONTENT="$(cat "$REL_UNIT" 2>/dev/null)"
-contains "Release unit 指向应用目录内的 env" "$REL_UNIT_CONTENT" "EnvironmentFile=$REL_ENV"
+contains "Release unit 指向应用目录内的 YAML" "$REL_UNIT_CONTENT" "Environment=MON_CONFIG_FILE=$REL_CONFIG"
+not_contains "Release unit 无 EnvironmentFile" "$REL_UNIT_CONTENT" "EnvironmentFile="
 contains "Release unit 指向应用目录内的数据目录" "$REL_UNIT_CONTENT" "ReadWritePaths=$RELEASE_APP/data"
 contains "Release 安装通过 systemctl link 注册" "$(cat "$LOG")" "systemctl link $REL_UNIT"
+if [ -f "$REL_CONFIG" ]; then pass "Release YAML 配置位于应用目录内"; else fail "Release YAML 配置位于应用目录内（未找到：$REL_CONFIG）"; fi
+contains "Release YAML 的 mon_data_dir 指向实际数据目录" "$(cat "$REL_CONFIG" 2>/dev/null)" "mon_data_dir: $RELEASE_APP/data"
 
 : > "$LOG"
 OUT="$(APP_DIR="$RELEASE_APP" bash "$RELEASE_DIR/uninstall-service.sh" 2>&1)"
 check "uninstall-service.sh 退出码为 0" "$?" "0"
 contains "卸载时解除 systemd 注册" "$(cat "$LOG")" "systemctl unlink cert-monitor.service"
-if [ -f "$REL_UNIT" ] && [ -f "$REL_ENV" ]; then pass "卸载保留应用目录内的 unit 与 env"; else fail "卸载保留应用目录内的 unit 与 env"; fi
+if [ -f "$REL_UNIT" ] && [ -f "$REL_CONFIG" ]; then pass "卸载保留应用目录内的 unit 与 YAML"; else fail "卸载保留应用目录内的 unit 与 YAML"; fi
 
 : > "$LOG"
 OUT="$(APP_DIR="$APP_DIR" bash "$REPO_ROOT/deploy/install-systemd.sh" --uninstall 2>&1)"
 check "install-systemd.sh --uninstall 退出码为 0" "$?" "0"
 contains "源码部署卸载时解除 systemd 注册" "$(cat "$LOG")" "systemctl unlink cert-monitor.service"
-if [ -f "$UNIT_FILE" ] && [ -f "$ENV_FILE" ]; then pass "源码部署卸载保留应用目录内的 unit 与 env"; else fail "源码部署卸载保留应用目录内的 unit 与 env"; fi
+if [ -f "$UNIT_FILE" ] && [ -f "$CONFIG_FILE" ]; then pass "源码部署卸载保留应用目录内的 unit 与 YAML"; else fail "源码部署卸载保留应用目录内的 unit 与 YAML"; fi
 
 # ---------------------------------------------------------------- 汇总
 
