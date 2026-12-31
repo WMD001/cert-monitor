@@ -260,6 +260,53 @@ func DeleteMonitor(ex Execer, id int64) (bool, error) {
 	return true, nil
 }
 
+// idPlaceholders 为 IN 查询生成与 ids 等长的占位符串。
+func idPlaceholders(count int) string {
+	if count <= 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", count), ",")
+}
+
+// DeleteMonitors 批量删除监控项，返回实际删除的条数。
+// certificates / events 通过外键 ON DELETE CASCADE 一并清理。
+func DeleteMonitors(ex Execer, ids []int64) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	result, err := ex.Exec("DELETE FROM monitors WHERE id IN ("+idPlaceholders(len(ids))+")", args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+// SetMonitorsEnabled 批量启用或暂停监控项，返回实际更新的条数。
+// 从暂停切换为启用时把 next_check_at 置为 now，让目标立即进入调度队列。
+func SetMonitorsEnabled(ex Execer, ids []int64, enabled int, now string) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	args := []any{enabled, enabled, now, now}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	query := `UPDATE monitors SET
+       enabled = ?,
+       next_check_at = CASE WHEN enabled = 0 AND ? = 1 THEN ? ELSE next_check_at END,
+       updated_at = ?
+     WHERE id IN (` + idPlaceholders(len(ids)) + `)`
+	result, err := ex.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 // FindDueMonitors 查询到期需要检测的监控项。
 func FindDueMonitors(ex Execer, limit int) ([]domain.Monitor, error) {
 	rows, err := ex.Query(`SELECT `+monitorColumns+` FROM monitors

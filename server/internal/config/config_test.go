@@ -167,3 +167,42 @@ func Test相对数据目录相对配置文件解析(t *testing.T) {
 		t.Fatalf("数据目录落在了工作目录而非应用目录：%s", cfg.DataDir)
 	}
 }
+
+// TestLogFileConfig 日志文件默认值、相对路径与显式关闭。
+func TestLogFileConfig(t *testing.T) {
+	clearConfigEnv(t)
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LogMaxSizeMB != 10 || cfg.LogMaxBackups != 5 {
+		t.Fatalf("日志轮转默认值不符：size=%d backups=%d", cfg.LogMaxSizeMB, cfg.LogMaxBackups)
+	}
+	wantDefault := filepath.Join(cfg.DataDir, "logs", "cert-monitor.log")
+	if cfg.LogFile != wantDefault {
+		t.Fatalf("默认日志文件 = %s, want %s", cfg.LogFile, wantDefault)
+	}
+
+	path := writeConfig(t, "mon_log_file: logs/custom.log\nmon_log_max_size_mb: 20\nmon_log_max_backups: 3\n")
+	custom, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCustom := filepath.Join(filepath.Dir(path), "logs", "custom.log")
+	if custom.LogFile != wantCustom {
+		t.Fatalf("自定义日志文件 = %s, want %s", custom.LogFile, wantCustom)
+	}
+	if custom.LogMaxSizeMB != 20 || custom.LogMaxBackups != 3 {
+		t.Fatalf("日志轮转配置未生效：size=%d backups=%d", custom.LogMaxSizeMB, custom.LogMaxBackups)
+	}
+
+	offPath := writeConfig(t, "mon_log_file: off\n")
+	off, err := Load(offPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.LogFile != "" {
+		t.Fatalf("mon_log_file=off 应关闭文件输出，实际：%s", off.LogFile)
+	}
+}

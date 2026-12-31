@@ -6,6 +6,7 @@ import (
 
 	"github.com/WMD001/cert-monitor/server/internal/domain"
 	"github.com/WMD001/cert-monitor/server/internal/lib"
+	"github.com/WMD001/cert-monitor/server/internal/logging"
 	"github.com/WMD001/cert-monitor/server/internal/store"
 )
 
@@ -34,6 +35,8 @@ type bulkResult struct {
 	Invalid    []lib.BulkInvalid `json:"invalid"`
 	Duplicates []string          `json:"duplicates"`
 	Truncated  bool              `json:"truncated"`
+	// CheckJobID 导入后自动触发的后台检测任务，前端可据此轮询进度
+	CheckJobID string `json:"checkJobId,omitempty"`
 }
 
 // bulkCreated 批量导入时新建的监控项。
@@ -453,11 +456,173 @@ func (s *Server) handleBulkCreate(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	// 导入完成后立即对这些新目标发起一次后台检测
+	checkJobID := ""
+	if len(created) > 0 {
+		ids := make([]int64, 0, len(created))
+		for _, item := range created {
+			ids = append(ids, item.ID)
+		}
+		if job := s.service.StartCheckJob(ids); job != nil {
+			checkJobID = job.ID
+		}
+	}
+
+	logging.Infof("[bulk] 批量导入完成：新增 %d，跳过 %d，无效 %d，重复 %d，检测任务 %s",
+		len(created), len(skipped), len(result.Invalid), len(result.Duplicates), checkJobID)
+
 	writeJSON(w, http.StatusCreated, bulkResult{
 		Created:    created,
 		Skipped:    skipped,
 		Invalid:    result.Invalid,
 		Duplicates: result.Duplicates,
 		Truncated:  result.Truncated,
+		CheckJobID: checkJobID,
 	})
+}
+
+// parseMonitorIDs 解析批量操作的 ids 数组，校验范围并去重（保持输入顺序）。
+func parseMonitorIDs(body requestBody) ([]int64, *httpError) {
+	v := newValidator()
+	raw, exists := body.field("ids")
+	if !exists {
+		v.invalidType("ids", "array", undefinedValue{})
+		return nil, v.failed()
+	}
+	items, ok := v.checkArray("ids", raw, 1, 500)
+	if !ok {
+		return nil, v.failed()
+	}
+
+	const maxMonitorID = 1 << 53 // JS 安全整数上限，避免 float64 转 int64 溢出
+	seen := make(map[int64]bool, len(items))
+	ids := make([]int64, 0, len(items))
+	for index, item := range items {
+		number, valid := v.at("ids").checkNumber(itoa(index), item, 1, maxMonitorID)
+		if !valid {
+			continue
+		}
+		id := int64(number)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if err := v.failed(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// handleBulkDeleteMonitors 批量删除监控项，在一个事务里完成。
+func (s *Server) handleBulkDeleteMonitors(w http.ResponseWriter, r *http.Request) {
+	body, httpErr := decodeBody(r)
+	if httpErr != nil {
+		writeErrorResponse(w, httpErr)
+		return
+	}
+	ids, httpErr := parseMonitorIDs(body)
+	if httpErr != nil {
+		writeErrorResponse(w, httpErr)
+		return
+	}
+
+	var deleted int64
+	err := s.db.InTransaction(func(tx store.Execer) error {
+		var txErr error
+		deleted, txErr = store.DeleteMonitors(tx, ids)
+		return txErr
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "批量删除失败："+err.Error())
+		return
+	}
+	logging.Infof("[bulk] 批量删除监控项：请求 %d 个，实际删除 %d 个", len(ids), deleted)
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
+}
+
+// handleBulkSetEnabled 批量启用或暂停监控项。
+func (s *Server) handleBulkSetEnabled(w http.ResponseWriter, r *http.Request) {
+	body, httpErr := decodeBody(r)
+	if httpErr != nil {
+		writeErrorResponse(w, httpErr)
+		return
+	}
+	ids, httpErr := parseMonitorIDs(body)
+	if httpErr != nil {
+		writeErrorResponse(w, httpErr)
+		return
+	}
+	v := newValidator()
+	rawEnabled, exists := body.field("enabled")
+	if !exists {
+		v.invalidType("enabled", "boolean", undefinedValue{})
+		writeErrorResponse(w, v.failed())
+		return
+	}
+	enabled, ok := v.checkBool("enabled", rawEnabled)
+	if !ok {
+		writeErrorResponse(w, v.failed())
+		return
+	}
+
+	flag := 0
+	if enabled {
+		flag = 1
+	}
+	var updated int64
+	err := s.db.InTransaction(func(tx store.Execer) error {
+		var txErr error
+		updated, txErr = store.SetMonitorsEnabled(tx, ids, flag, store.NowISO())
+		return txErr
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "批量更新失败："+err.Error())
+		return
+	}
+	logging.Infof("[bulk] 批量%s监控项：请求 %d 个，实际更新 %d 个", map[bool]string{true: "启用", false: "暂停"}[enabled], len(ids), updated)
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
+}
+
+// handleBulkCheckMonitors 批量发起检测任务。
+//
+// 检测是耗时操作（最多 500 个目标，每个受握手超时约束），这里立即返回任务快照，
+// 由后台并发池执行，前端通过 GET /api/monitors/bulk/check/{jobId} 轮询进度。
+func (s *Server) handleBulkCheckMonitors(w http.ResponseWriter, r *http.Request) {
+	body, httpErr := decodeBody(r)
+	if httpErr != nil {
+		writeErrorResponse(w, httpErr)
+		return
+	}
+	ids, httpErr := parseMonitorIDs(body)
+	if httpErr != nil {
+		writeErrorResponse(w, httpErr)
+		return
+	}
+
+	job := s.service.StartCheckJob(ids)
+	if job == nil {
+		writeError(w, http.StatusBadRequest, "请选择要检测的监控项")
+		return
+	}
+	logging.Infof("[bulk] 批量检测 %d 个监控项，任务 %s", len(ids), job.ID)
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+}
+
+// handleGetCheckJob 查询批量检测任务进度。
+func (s *Server) handleGetCheckJob(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("jobId"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "缺少任务 ID")
+		return
+	}
+	job, ok := s.service.GetCheckJob(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "检测任务不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": job})
 }

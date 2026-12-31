@@ -1,14 +1,29 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, type MonitorPayload } from '../api.js';
 import { BulkImportModal } from '../components/BulkImportModal.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { Icon } from '../components/Icon.js';
 import { JsonExportDrawer } from '../components/JsonExportDrawer.js';
 import { Modal } from '../components/Modal.js';
 import { StatusBadge } from '../components/StatusBadge.js';
+import { useToast } from '../components/Toast.js';
 import { buildMonitorsExport, exportFileName, formatExport } from '../exporters.js';
-import { useAsync } from '../hooks.js';
-import { STATUS_LABELS, type CheckType, type Monitor, type MonitorStatus } from '../types.js';
-import { formatDateTime, formatFrequency, relativeTime } from '../utils.js';
+import { useAsync, useCheckJob } from '../hooks.js';
+import {
+  STATUS_LABELS,
+  type CheckJob,
+  type CheckType,
+  type Monitor,
+  type MonitorStatus,
+} from '../types.js';
+import {
+  describeCheckJob,
+  formatDateTime,
+  formatFrequency,
+  relativeTime,
+  summarizeCheckJob,
+} from '../utils.js';
 import { parseNumberField, parseOptionalNumberField, RANGES } from '../validation.js';
 
 interface FormState {
@@ -25,6 +40,13 @@ interface FormState {
   frequency_minutes: string;
   threshold_days: string;
   enabled: boolean;
+}
+
+interface ConfirmRequest {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  onConfirm: () => Promise<void>;
 }
 
 const emptyForm: FormState = {
@@ -47,6 +69,10 @@ function isValidDate(text: string): boolean {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === text;
 }
 
+function errorMessage(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
 const FILTERS: Array<{ key: 'all' | MonitorStatus; label: string }> = [
   { key: 'all', label: '全部' },
   { key: 'healthy', label: STATUS_LABELS.healthy },
@@ -59,6 +85,7 @@ const FILTERS: Array<{ key: 'all' | MonitorStatus; label: string }> = [
 
 export default function Monitors(): React.JSX.Element {
   const navigate = useNavigate();
+  const toast = useToast();
   const { data, loading, error, reload } = useAsync(() => api.listMonitors(), []);
 
   const [keyword, setKeyword] = useState('');
@@ -72,9 +99,43 @@ export default function Monitors(): React.JSX.Element {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [checkingId, setCheckingId] = useState<number | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [checkJobId, setCheckJobId] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const selectAllRef = useRef<HTMLInputElement>(null);
 
   const monitors = useMemo(() => data?.items ?? [], [data]);
+
+  const handleCheckDone = useCallback(
+    (job: CheckJob): void => {
+      const summary = summarizeCheckJob(job);
+      const message = `批量检测完成：${describeCheckJob(job)}`;
+      if (summary.unhealthy > 0 || summary.failed > 0) {
+        toast.warning(message, '批量检测');
+      } else {
+        toast.success(message, '批量检测');
+      }
+      setCheckJobId(null);
+      reload();
+    },
+    [reload, toast],
+  );
+
+  const checkJob = useCheckJob(checkJobId, handleCheckDone);
+  const checkRunning = checkJobId !== null;
+  const checkSummary = checkJob ? summarizeCheckJob(checkJob) : null;
+
+  // 数据刷新后剔除已不存在的选中项，避免对已删除的 ID 发起批量操作
+  useEffect(() => {
+    if (!data) return;
+    const valid = new Set(data.items.map((item) => item.id));
+    setSelectedIds((prev) => {
+      const next = new Set([...prev].filter((id) => valid.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [data]);
 
   const visible = useMemo(() => {
     const term = keyword.trim().toLowerCase();
@@ -87,6 +148,104 @@ export default function Monitors(): React.JSX.Element {
       );
     });
   }, [monitors, keyword, statusFilter]);
+
+  const allVisibleSelected = visible.length > 0 && visible.every((m) => selectedIds.has(m.id));
+  const someVisibleSelected = !allVisibleSelected && visible.some((m) => selectedIds.has(m.id));
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  const toggleSelectAll = (): void => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const monitor of visible) {
+        if (allVisibleSelected) next.delete(monitor.id);
+        else next.add(monitor.id);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelect = (id: number): void => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const runConfirmed = async (): Promise<void> => {
+    if (!confirm) return;
+    const action = confirm.onConfirm;
+    setConfirmBusy(true);
+    try {
+      await action();
+    } finally {
+      setConfirmBusy(false);
+      setConfirm(null);
+    }
+  };
+
+  const requestBulkDelete = (): void => {
+    const ids = [...selectedIds];
+    if (ids.length === 0 || bulkBusy || checkRunning) return;
+    setConfirm({
+      title: '删除选中的监控目标',
+      message: `确认删除选中的 ${ids.length} 个监控目标？相关采集历史、事件与推送记录会一并移除，且无法恢复。`,
+      confirmLabel: `删除 ${ids.length} 个目标`,
+      onConfirm: async () => {
+        setBulkBusy(true);
+        try {
+          const result = await api.bulkDeleteMonitors(ids);
+          setSelectedIds(new Set());
+          toast.success(`已删除 ${result.deleted} 个监控目标`, '批量删除');
+          reload();
+        } catch (cause) {
+          toast.error(errorMessage(cause), '批量删除失败');
+        } finally {
+          setBulkBusy(false);
+        }
+      },
+    });
+  };
+
+  const bulkSetEnabled = async (enabled: boolean): Promise<void> => {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const result = await api.bulkSetMonitorsEnabled(ids, enabled);
+      setSelectedIds(new Set());
+      toast.success(
+        `已${enabled ? '启用' : '暂停'} ${result.updated} 个监控目标`,
+        enabled ? '批量启用' : '批量暂停',
+      );
+      reload();
+    } catch (cause) {
+      toast.error(errorMessage(cause), enabled ? '批量启用失败' : '批量暂停失败');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const bulkCheck = async (): Promise<void> => {
+    const ids = [...selectedIds];
+    if (ids.length === 0 || bulkBusy || checkRunning) return;
+    setBulkBusy(true);
+    try {
+      const result = await api.bulkCheckMonitors(ids);
+      setCheckJobId(result.job.id);
+      toast.info(`已开始检测 ${ids.length} 个监控目标，完成后会提示结果`, '批量检测');
+    } catch (cause) {
+      toast.error(errorMessage(cause), '批量检测失败');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   const openCreate = (): void => {
     setEditing(null);
@@ -176,13 +335,15 @@ export default function Monitors(): React.JSX.Element {
     try {
       if (editing) {
         await api.updateMonitor(editing.id, payload);
+        toast.success(`已保存「${payload.name}」`, '修改监控');
       } else {
         await api.createMonitor(payload);
+        toast.success(`已添加「${payload.name}」`, '新建监控');
       }
       setModalOpen(false);
       reload();
     } catch (cause) {
-      setFormError(cause instanceof Error ? cause.message : String(cause));
+      setFormError(errorMessage(cause));
     } finally {
       setSaving(false);
     }
@@ -190,29 +351,35 @@ export default function Monitors(): React.JSX.Element {
 
   const runCheck = async (monitor: Monitor): Promise<void> => {
     setCheckingId(monitor.id);
-    setActionError(null);
     try {
       await api.checkMonitor(monitor.id);
+      toast.success(`「${monitor.name}」检测完成`, '立即检测');
       reload();
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
+      toast.error(errorMessage(cause), '检测失败');
     } finally {
       setCheckingId(null);
     }
   };
 
-  const remove = async (monitor: Monitor): Promise<void> => {
-    if (!window.confirm(`确认删除监控目标「${monitor.name}」？相关历史与事件会一并移除。`)) {
-      return;
-    }
-    setActionError(null);
-    try {
-      await api.deleteMonitor(monitor.id);
-      reload();
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
-    }
+  const requestRemove = (monitor: Monitor): void => {
+    setConfirm({
+      title: '删除监控目标',
+      message: `确认删除监控目标「${monitor.name}」？相关采集历史、事件与推送记录会一并移除，且无法恢复。`,
+      confirmLabel: '删除目标',
+      onConfirm: async () => {
+        try {
+          await api.deleteMonitor(monitor.id);
+          toast.success(`已删除「${monitor.name}」`, '删除监控');
+          reload();
+        } catch (cause) {
+          toast.error(errorMessage(cause), '删除失败');
+        }
+      },
+    });
   };
+
+  const bulkLocked = bulkBusy || checkRunning;
 
   return (
     <>
@@ -223,29 +390,34 @@ export default function Monitors(): React.JSX.Element {
         </div>
         <div className="page-actions">
           <button type="button" className="btn" onClick={reload}>
+            <Icon name="refresh" size={15} />
             刷新
           </button>
           <button type="button" className="btn" onClick={openExport}>
+            <Icon name="download" size={15} />
             导出
           </button>
           <button type="button" className="btn" onClick={() => setBulkOpen(true)}>
+            <Icon name="upload" size={15} />
             批量导入
           </button>
           <button type="button" className="btn primary" onClick={openCreate}>
-            + 添加监控
+            <Icon name="plus" size={15} />
+            添加监控
           </button>
         </div>
       </div>
 
-      {actionError ? <div className="alert error">{actionError}</div> : null}
-
       <div className="toolbar">
-        <input
-          className="search"
-          placeholder="搜索名称或域名…"
-          value={keyword}
-          onChange={(event) => setKeyword(event.target.value)}
-        />
+        <div className="search-box">
+          <Icon name="search" size={15} />
+          <input
+            className="search"
+            placeholder="搜索名称或域名…"
+            value={keyword}
+            onChange={(event) => setKeyword(event.target.value)}
+          />
+        </div>
         <div className="segmented">
           {FILTERS.map((filter) => (
             <button
@@ -260,6 +432,76 @@ export default function Monitors(): React.JSX.Element {
         </div>
       </div>
 
+      {selectedIds.size > 0 ? (
+        <div className="bulk-bar">
+          <span className="count">已选 {selectedIds.size} 项</span>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn sm primary"
+              disabled={bulkLocked}
+              onClick={() => void bulkCheck()}
+            >
+              <Icon name={checkRunning ? 'loader' : 'zap'} size={14} className={checkRunning ? 'spin' : undefined} />
+              {checkRunning ? '批量检测中…' : '批量检测'}
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={bulkLocked}
+              onClick={() => void bulkSetEnabled(true)}
+            >
+              <Icon name="check" size={14} />
+              批量启用
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={bulkLocked}
+              onClick={() => void bulkSetEnabled(false)}
+            >
+              <Icon name="pause" size={14} />
+              批量暂停
+            </button>
+            <button
+              type="button"
+              className="btn sm danger"
+              disabled={bulkLocked}
+              onClick={requestBulkDelete}
+            >
+              <Icon name="trash" size={14} />
+              批量删除 ({selectedIds.size})
+            </button>
+            <button
+              type="button"
+              className="btn sm ghost"
+              disabled={bulkBusy}
+              onClick={() => setSelectedIds(new Set())}
+            >
+              <Icon name="x" size={14} />
+              取消选择
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {checkJobId ? (
+        <div className="check-banner">
+          <span className="check-banner-icon">
+            <Icon name="loader" size={18} className="spin" />
+          </span>
+          <div className="check-banner-body">
+            <div className="check-banner-title">正在批量检测选中的监控目标…</div>
+            <div className="progress">
+              <span style={{ width: `${checkSummary?.percent ?? 0}%` }} />
+            </div>
+          </div>
+          <span className="check-banner-count">
+            {checkJob ? `${checkJob.done} / ${checkJob.total}` : '准备中'}
+          </span>
+        </div>
+      ) : null}
+
       <section className="panel">
         {loading && !data ? (
           <div className="loading">加载中…</div>
@@ -269,7 +511,9 @@ export default function Monitors(): React.JSX.Element {
           </div>
         ) : visible.length === 0 ? (
           <div className="empty">
-            <div className="icon">◎</div>
+            <div className="icon">
+              <Icon name="shield" size={30} />
+            </div>
             <p>{monitors.length === 0 ? '还没有监控目标' : '没有符合条件的目标'}</p>
             <div className="sub">
               {monitors.length === 0
@@ -282,6 +526,15 @@ export default function Monitors(): React.JSX.Element {
             <table>
               <thead>
                 <tr>
+                  <th className="select-col">
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      aria-label="全选当前筛选结果"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAll}
+                    />
+                  </th>
                   <th>名称 / 地址</th>
                   <th>状态</th>
                   <th>剩余</th>
@@ -298,6 +551,14 @@ export default function Monitors(): React.JSX.Element {
                     className="clickable"
                     onClick={() => navigate(`/monitors/${monitor.id}`)}
                   >
+                    <td className="select-col" onClick={(event) => event.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        aria-label={`选择 ${monitor.name}`}
+                        checked={selectedIds.has(monitor.id)}
+                        onChange={() => toggleSelect(monitor.id)}
+                      />
+                    </td>
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span>{monitor.name}</span>
@@ -350,6 +611,7 @@ export default function Monitors(): React.JSX.Element {
                           disabled={checkingId === monitor.id}
                           onClick={() => void runCheck(monitor)}
                         >
+                          <Icon name={checkingId === monitor.id ? 'loader' : 'zap'} size={13} className={checkingId === monitor.id ? 'spin' : undefined} />
                           {checkingId === monitor.id ? '检测中…' : '立即检测'}
                         </button>
                         <button
@@ -357,13 +619,15 @@ export default function Monitors(): React.JSX.Element {
                           className="btn sm"
                           onClick={() => openEdit(monitor)}
                         >
+                          <Icon name="edit" size={13} />
                           编辑
                         </button>
                         <button
                           type="button"
                           className="btn sm danger"
-                          onClick={() => void remove(monitor)}
+                          onClick={() => requestRemove(monitor)}
                         >
+                          <Icon name="trash" size={13} />
                           删除
                         </button>
                       </div>
@@ -529,10 +793,7 @@ export default function Monitors(): React.JSX.Element {
       ) : null}
 
       {bulkOpen ? (
-        <BulkImportModal
-          onClose={() => setBulkOpen(false)}
-          onImported={reload}
-        />
+        <BulkImportModal onClose={() => setBulkOpen(false)} onImported={reload} />
       ) : null}
 
       {exportOpen ? (
@@ -542,6 +803,18 @@ export default function Monitors(): React.JSX.Element {
           json={exportJson}
           fileName={exportFileName('monitors')}
           onClose={() => setExportOpen(false)}
+        />
+      ) : null}
+
+      {confirm ? (
+        <ConfirmDialog
+          title={confirm.title}
+          message={confirm.message}
+          confirmLabel={confirm.confirmLabel}
+          danger
+          busy={confirmBusy}
+          onConfirm={() => void runConfirmed()}
+          onCancel={() => setConfirm(null)}
         />
       ) : null}
     </>

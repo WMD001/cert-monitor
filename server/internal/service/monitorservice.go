@@ -7,11 +7,13 @@ import (
 	"math/rand"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/WMD001/cert-monitor/server/internal/collector"
 	"github.com/WMD001/cert-monitor/server/internal/config"
 	"github.com/WMD001/cert-monitor/server/internal/domain"
+	"github.com/WMD001/cert-monitor/server/internal/logging"
 	"github.com/WMD001/cert-monitor/server/internal/notifier"
 	"github.com/WMD001/cert-monitor/server/internal/store"
 )
@@ -44,11 +46,31 @@ type CheckOutcome struct {
 type Service struct {
 	db  *store.DB
 	cfg *config.Config
+
+	// 批量检测任务（进程内内存态，重启后清理）
+	jobMu      sync.Mutex
+	jobs       map[string]*CheckJob
+	jobOrder   []string
+	jobSeq     uint64
+	closedCh   chan struct{}
+	closedOnce sync.Once
 }
 
 // New 构造检测服务。
 func New(db *store.DB, cfg *config.Config) *Service {
-	return &Service{db: db, cfg: cfg}
+	return &Service{
+		db:       db,
+		cfg:      cfg,
+		jobs:     map[string]*CheckJob{},
+		closedCh: make(chan struct{}),
+	}
+}
+
+// Close 关闭服务：尚未开始的批量检测任务会被跳过，避免退出时继续发起网络探测。
+func (s *Service) Close() {
+	s.closedOnce.Do(func() {
+		close(s.closedCh)
+	})
 }
 
 // EffectiveThresholds 计算生效的到期预警档位。
@@ -308,6 +330,8 @@ func (s *Service) CheckMonitor(monitor domain.Monitor) (CheckOutcome, error) {
 		notification = &NotificationSummary{Sent: dispatch.Sent, Failed: dispatch.Failed}
 	}
 
+	logCheckOutcome(monitor, evaluation)
+
 	return CheckOutcome{
 		MonitorID:      monitor.ID,
 		Status:         evaluation.Status,
@@ -321,6 +345,16 @@ func (s *Service) CheckMonitor(monitor domain.Monitor) (CheckOutcome, error) {
 		EventID:        eventID,
 		Notification:   notification,
 	}, nil
+}
+
+// logCheckOutcome 把单次检测结论写进运行日志，便于事后排查与审计。
+func logCheckOutcome(monitor domain.Monitor, evaluation domain.Evaluation) {
+	days := "未知"
+	if evaluation.DaysRemaining != nil {
+		days = formatNumber(*evaluation.DaysRemaining) + " 天"
+	}
+	logging.Infof("[check] %s（%s:%d）检测完成：%s，剩余 %s",
+		monitor.Name, monitor.Host, monitor.Port, evaluation.Status, days)
 }
 
 // dispatchWithTimeout 带超时的等待，避免渠道卡死拖住检测流程。

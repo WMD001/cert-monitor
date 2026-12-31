@@ -52,6 +52,13 @@ func (s *Server) Handler() http.Handler {
 	return s.withRecovery(s.withRequestLog(s.withCORS(s.mux)))
 }
 
+// Close 释放服务持有的后台资源（当前为批量检测任务）。
+func (s *Server) Close() {
+	if s.service != nil {
+		s.service.Close()
+	}
+}
+
 // registerRoutes 注册全部路由。
 //
 // Go 1.22 起 ServeMux 支持带方法与路径参数的模式，更具体的模式优先级更高，
@@ -65,6 +72,10 @@ func (s *Server) registerRoutes() {
 	s.route("POST /api/monitors", s.handleCreateMonitor)
 	s.route("POST /api/monitors/bulk/preview", s.handleBulkPreview)
 	s.route("POST /api/monitors/bulk", s.handleBulkCreate)
+	s.route("POST /api/monitors/bulk/delete", s.handleBulkDeleteMonitors)
+	s.route("POST /api/monitors/bulk/enabled", s.handleBulkSetEnabled)
+	s.route("POST /api/monitors/bulk/check", s.handleBulkCheckMonitors)
+	s.route("GET /api/monitors/bulk/check/{jobId}", s.handleGetCheckJob)
 	s.route("GET /api/monitors/{id}", s.handleGetMonitor)
 	s.route("PATCH /api/monitors/{id}", s.handleUpdateMonitor)
 	s.route("DELETE /api/monitors/{id}", s.handleDeleteMonitor)

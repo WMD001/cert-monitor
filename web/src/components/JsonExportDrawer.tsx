@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Drawer } from './Drawer.js';
+import { Icon } from './Icon.js';
 import { copyText, downloadTextFile } from '../utils.js';
 
 interface JsonExportDrawerProps {
@@ -58,7 +59,8 @@ export function JsonExportDrawer({
             onClick={() => void handleCopy()}
             disabled={loading || !json}
           >
-            {copied ? '已复制 ✓' : '复制 JSON'}
+            <Icon name={copied ? 'check' : 'copy'} size={14} />
+            {copied ? '已复制' : '复制 JSON'}
           </button>
           <button
             type="button"
@@ -66,6 +68,7 @@ export function JsonExportDrawer({
             onClick={handleDownload}
             disabled={loading || !json}
           >
+            <Icon name="download" size={14} />
             下载 JSON 文件
           </button>
         </>
@@ -92,7 +95,9 @@ export function JsonExportDrawer({
         </>
       ) : (
         <div className="empty">
-          <div className="icon">{}</div>
+          <div className="icon">
+            <Icon name="fileText" size={30} />
+          </div>
           <p>没有可导出的内容</p>
         </div>
       )}

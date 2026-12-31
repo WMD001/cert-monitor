@@ -2,8 +2,11 @@ import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { buildChannelConfig, emptyForm, formForType, type ChannelForm } from '../channelForm.js';
 import { ChannelImportModal } from '../components/ChannelImportModal.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { Icon } from '../components/Icon.js';
 import { JsonExportDrawer } from '../components/JsonExportDrawer.js';
 import { Modal } from '../components/Modal.js';
+import { useToast } from '../components/Toast.js';
 import { WECOM_DEFAULT_TEMPLATE, WECOM_PLACEHOLDERS } from '../constants.js';
 import { exportFileName, formatExport } from '../exporters.js';
 import { useAsync } from '../hooks.js';
@@ -17,6 +20,7 @@ const CHANNEL_TYPE_LABELS: Record<ChannelForm['type'], string> = {
 };
 
 export default function Settings(): React.JSX.Element {
+  const toast = useToast();
   const { data, loading, error, reload } = useAsync(() => api.listChannels(), []);
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<ChannelForm>(emptyForm);
@@ -24,9 +28,9 @@ export default function Settings(): React.JSX.Element {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<{ id: number; name: string } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [includeSecrets, setIncludeSecrets] = useState(false);
@@ -140,26 +144,29 @@ export default function Settings(): React.JSX.Element {
 
   const test = async (id: number): Promise<void> => {
     setBusyId(id);
-    setActionError(null);
-    setActionMessage(null);
     try {
       const result = await api.testChannel(id);
-      setActionMessage(result.message ?? '测试通知已发送');
+      toast.success(result.message ?? '测试通知已发送', '发送测试');
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
+      toast.error(cause instanceof Error ? cause.message : String(cause), '发送测试失败');
     } finally {
       setBusyId(null);
     }
   };
 
-  const remove = async (id: number, name: string): Promise<void> => {
-    if (!window.confirm(`确认删除通知渠道「${name}」？`)) return;
-    setActionError(null);
+  const confirmRemove = async (): Promise<void> => {
+    if (!confirmTarget) return;
+    const { id, name } = confirmTarget;
+    setConfirmBusy(true);
     try {
       await api.deleteChannel(id);
+      toast.success(`已删除通知渠道「${name}」`, '删除渠道');
       reload();
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
+      toast.error(cause instanceof Error ? cause.message : String(cause), '删除失败');
+    } finally {
+      setConfirmBusy(false);
+      setConfirmTarget(null);
     }
   };
 
@@ -172,12 +179,15 @@ export default function Settings(): React.JSX.Element {
         </div>
         <div className="page-actions">
           <button type="button" className="btn" onClick={reload}>
+            <Icon name="refresh" size={15} />
             刷新
           </button>
           <button type="button" className="btn" onClick={() => setImportOpen(true)}>
+            <Icon name="upload" size={15} />
             导入
           </button>
           <button type="button" className="btn" onClick={() => setExportOpen(true)}>
+            <Icon name="download" size={15} />
             导出
           </button>
           <button
@@ -189,13 +199,11 @@ export default function Settings(): React.JSX.Element {
               setModalOpen(true);
             }}
           >
-            + 添加渠道
+            <Icon name="plus" size={15} />
+            添加渠道
           </button>
         </div>
       </div>
-
-      {actionError ? <div className="alert error">{actionError}</div> : null}
-      {actionMessage ? <div className="alert success">{actionMessage}</div> : null}
 
       {loading && !data ? (
         <div className="loading">加载中…</div>
@@ -204,7 +212,9 @@ export default function Settings(): React.JSX.Element {
       ) : channels.length === 0 ? (
         <section className="panel">
           <div className="empty">
-            <div className="icon">✉</div>
+            <div className="icon">
+              <Icon name="mail" size={30} />
+            </div>
             <p>还没有配置通知渠道</p>
             <div className="sub">没有渠道时事件仍会记录，但不会主动推送提醒</div>
           </div>
@@ -235,13 +245,19 @@ export default function Settings(): React.JSX.Element {
                   disabled={busyId === channel.id}
                   onClick={() => void test(channel.id)}
                 >
+                  <Icon
+                    name={busyId === channel.id ? 'loader' : 'send'}
+                    size={13}
+                    className={busyId === channel.id ? 'spin' : undefined}
+                  />
                   {busyId === channel.id ? '发送中…' : '发送测试'}
                 </button>
                 <button
                   type="button"
                   className="btn sm danger"
-                  onClick={() => void remove(channel.id, channel.name)}
+                  onClick={() => setConfirmTarget({ id: channel.id, name: channel.name })}
                 >
+                  <Icon name="trash" size={13} />
                   删除
                 </button>
               </div>
@@ -576,7 +592,7 @@ export default function Settings(): React.JSX.Element {
         <ChannelImportModal
           onClose={() => setImportOpen(false)}
           onImported={(message) => {
-            setActionMessage(message);
+            toast.success(message, '导入通知渠道');
             reload();
           }}
         />
@@ -615,6 +631,18 @@ export default function Settings(): React.JSX.Element {
             </>
           }
           onClose={() => setExportOpen(false)}
+        />
+      ) : null}
+
+      {confirmTarget ? (
+        <ConfirmDialog
+          title="删除通知渠道"
+          message={`确认删除通知渠道「${confirmTarget.name}」？删除后该渠道将不再接收告警推送。`}
+          confirmLabel="删除渠道"
+          danger
+          busy={confirmBusy}
+          onConfirm={() => void confirmRemove()}
+          onCancel={() => setConfirmTarget(null)}
         />
       ) : null}
     </>

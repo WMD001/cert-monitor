@@ -210,6 +210,9 @@ systemd 部署时 unit 通过 `Environment=MON_CONFIG_FILE=$APP_DIR/cert-monitor
 | `mon_data_dir` / `MON_DATA_DIR` | `<配置文件所在目录>/data` | 数据目录（数据库与备份都在这里） |
 | `mon_db_path` / `MON_DB_PATH` | `<mon_data_dir>/cert-monitor.db` | SQLite 数据库文件路径 |
 | `mon_log_level` / `MON_LOG_LEVEL` | `info` | 日志级别（`fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent`），低于该级别的日志不输出 |
+| `mon_log_file` / `MON_LOG_FILE` | `<mon_data_dir>/logs/cert-monitor.log` | 运行日志文件路径；相对路径相对配置文件目录解析；设为 `off` 或 `none` 关闭文件输出 |
+| `mon_log_max_size_mb` / `MON_LOG_MAX_SIZE_MB` | `10` | 单个日志文件大小上限（MB），超过后轮转 |
+| `mon_log_max_backups` / `MON_LOG_MAX_BACKUPS` | `5` | 轮转保留的历史日志份数（`.1` ~ `.N`） |
 | `mon_base_url` / `MON_BASE_URL` | 空 | 对外可访问的站点根地址，用于通知消息里附带回到面板的链接，例如 `http://127.0.0.1:7071`；留空则不带链接 |
 | `mon_allow_private_targets` / `MON_…` | `true` | 是否允许检测内网/私网地址；对外开放时应设为 `false` |
 | `mon_cors_origins` / `MON_…` | 空 | 允许跨域访问的来源白名单，多个用逗号分隔；留空即完全关闭 CORS |
@@ -327,19 +330,26 @@ rm -f data/cert-monitor.db-wal data/cert-monitor.db-shm
 
 ## 5. 日志位置与轮转策略
 
-后端直接把日志写到 stdout / stderr（`debug`/`info` → stdout，`warn`/`error`/`fatal` → stderr），
-日志轮转交给宿主环境，不再由项目脚本自己切分文件：
+后端把日志同时写到控制台（`debug`/`info` → stdout，`warn`/`error`/`fatal` → stderr）与运行日志文件，
+两处都受 `mon_log_level` 控制：
 
-| 运行方式 | 日志位置 | 轮转 |
+| 运行方式 | 控制台 / 宿主日志 | 运行日志文件 |
 | --- | --- | --- |
-| Linux systemd（推荐） | `journalctl -u cert-monitor.service` | journald 负责 |
-| Windows / 手动前台运行 | 启动终端或任务计划程序的输出重定向 | 由启动方自行管理 |
+| Linux systemd（推荐） | `journalctl -u cert-monitor.service`（journald 轮转） | `<数据目录>/logs/cert-monitor.log`（应用内按大小轮转） |
+| Windows / 手动前台运行 | 启动终端或任务计划程序输出重定向 | 同上 |
+
+- 日志文件默认启用，路径为 `$APP_DIR/data/logs/cert-monitor.log`（或 `mon_data_dir` 下的 `logs/`）。
+- 单个文件超过 `mon_log_max_size_mb`（默认 10MB）后轮转为 `.1`，旧备份依次后移，最多保留
+  `mon_log_max_backups`（默认 5）份；超出份数的最旧文件自动删除。
+- 不需要文件日志时设置 `mon_log_file: off`（或环境变量 `MON_LOG_FILE=off`），仅保留 stdout/stderr。
+- 启动日志会打印实际加载的配置文件与日志文件路径，方便确认生效位置。
 
 查看日志：
 
 ```bash
 journalctl -u cert-monitor.service -f
 journalctl -u cert-monitor.service -p err --since today
+tail -f /opt/cert-monitor/data/logs/cert-monitor.log
 ```
 
 日志级别由 `mon_log_level` 控制，默认 `info`；想减少请求日志可设为 `warn` 或 `error`。
@@ -398,6 +408,7 @@ curl http://127.0.0.1:7071/api/health
 | **前端 404**（`/` 打不开，接口正常） | 99% 是没构建前端：确认 `web/dist/index.html` 存在；不存在则在 `web/` 下执行 `npm run build` 后重启。静态路由只在启动时注册一次，后构建前端需要重启服务。 |
 | **数据库打不开 / 无写权限** | 检查 `mon_data_dir`、`mon_db_path` 指向的目录是否存在且当前账户可写；Windows 上确认数据目录未被杀毒软件锁定。首次运行会自动建库。 |
 | **证书检测全部失败（unreachable）** | 检查目标端口是否可达（`Test-NetConnection example.com -Port 443`）；容器/虚拟机内 `mon_allow_private_targets` 是否需要调整；代理环境下 TLS 握手会被拦截；查看 `journalctl -u cert-monitor.service -p err` 里的具体错误。 |
+| **错误为 `dial tcp x.x.x.x:443: connect: permission denied`** | 这是服务进程被系统策略拒绝出站连接（非目标不可达、也非数据库权限）。先确认 `getenforce` 与 `ausearch -m avc -ts recent \| grep cert-monitor`；SELinux  enforcing 下需给服务放行 `name_connect` 或设置合适的 `SELinuxContext`，其次检查 `iptables -S OUTPUT` / `nft list ruleset` 中按 UID 限制的规则；临时以 root 直跑二进制验证是否为运行账户差异。 |
 | **检测到证书但状态异常** | 确认域名与证书匹配（`hostname_matches`）、证书链是否受信；自签名证书会被判为不可信，属于预期行为。 |
 | **通知没发出去** | 在「通知渠道」里用「测试发送」按钮验证；查看 `notification_logs` 表里的 `status`/`error` 字段；Webhook 地址需要外网可达。 |
 | **磁盘占用持续增长** | 确认保留策略生效（`mon_retention_*_days` 未被设成 0）；确认 journald 日志轮转正常；必要时手动执行备份并清理旧备份。 |

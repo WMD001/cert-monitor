@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { api, type BulkCreateResult, type BulkParseResult } from '../api.js';
+import { useCheckJob } from '../hooks.js';
+import { STATUS_LABELS } from '../types.js';
+import { describeCheckJob, summarizeCheckJob } from '../utils.js';
 import { parseNumberField, parseOptionalNumberField, RANGES } from '../validation.js';
+import { Icon } from './Icon.js';
 import { Modal } from './Modal.js';
 
 interface BulkImportModalProps {
@@ -37,6 +41,12 @@ export function BulkImportModal({ onClose, onImported }: BulkImportModalProps): 
   const [error, setError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [result, setResult] = useState<BulkCreateResult | null>(null);
+
+  // 导入成功后后端会自动发起一次检测，这里轮询任务进度并展示结论
+  const checkJob = useCheckJob(result?.checkJobId ?? null, () => onImported());
+  const checkSummary = checkJob ? summarizeCheckJob(checkJob) : null;
+  const checkFinished = Boolean(checkJob && !checkJob.running);
+  const checkHasIssues = Boolean(checkSummary && (checkSummary.unhealthy > 0 || checkSummary.failed > 0));
 
   // 解析预览由后端执行，前后端共用同一套规则，避免两边解析结果不一致
   useEffect(() => {
@@ -160,6 +170,52 @@ export function BulkImportModal({ onClose, onImported }: BulkImportModalProps): 
             {result.skipped.length > 0 ? `，跳过已存在 ${result.skipped.length} 个` : ''}
             {result.invalid.length > 0 ? `，无效 ${result.invalid.length} 个` : ''}
           </div>
+          {result.checkJobId ? (
+            <div className={`check-result${checkFinished ? (checkHasIssues ? ' warning' : ' ok') : ''}`}>
+              <div className="check-result-head">
+                {checkFinished ? (
+                  <Icon name={checkHasIssues ? 'alertTriangle' : 'checkCircle'} size={17} />
+                ) : (
+                  <Icon name="loader" size={17} className="spin" />
+                )}
+                <span>
+                  {checkFinished && checkJob
+                    ? `检测完成：${describeCheckJob(checkJob)}`
+                    : '正在后台检测新导入的目标…'}
+                </span>
+              </div>
+              <div className="progress">
+                <span style={{ width: `${checkSummary?.percent ?? 0}%` }} />
+              </div>
+              <div className="check-result-meta">
+                <span>
+                  进度 {checkJob ? `${checkJob.done} / ${checkJob.total}` : `0 / ${result.created.length}`}
+                </span>
+                {checkSummary && checkFinished ? (
+                  <>
+                    <span className="ok">正常 {checkSummary.healthy}</span>
+                    <span className={checkSummary.unhealthy > 0 ? 'bad' : ''}>
+                      需关注 {checkSummary.unhealthy}
+                    </span>
+                    {checkSummary.failed > 0 ? <span className="bad">失败 {checkSummary.failed}</span> : null}
+                  </>
+                ) : null}
+              </div>
+              {checkFinished && checkJob && checkHasIssues ? (
+                <ul className="parse-list">
+                  {checkJob.items
+                    .filter((item) => item.error || (item.status && item.status !== 'healthy'))
+                    .slice(0, 8)
+                    .map((item) => (
+                      <li key={item.monitorId}>
+                        <code>{item.name}</code> —{' '}
+                        {item.error ?? (item.status ? STATUS_LABELS[item.status] : '未知状态')}
+                      </li>
+                    ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
           {result.created.length > 0 ? (
             <div className="parse-panel">
               <div className="parse-stats">

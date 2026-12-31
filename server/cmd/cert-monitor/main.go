@@ -45,6 +45,18 @@ func main() {
 	}
 	logging.SetLevel(logging.ParseLevel(cfg.LogLevel))
 
+	// 运行日志文件默认写在数据目录的 logs/ 下，按大小轮转；
+	// 初始化失败不影响服务启动，继续只输出到控制台。
+	if cfg.LogFile != "" {
+		if err := logging.InitFile(cfg.LogFile, int64(cfg.LogMaxSizeMB)*1024*1024, cfg.LogMaxBackups); err != nil {
+			logging.Warnf("初始化日志文件失败：%v（仅输出到控制台）", err)
+		} else {
+			defer logging.CloseFile()
+			logging.Infof("运行日志文件：%s（单文件上限 %d MB，保留 %d 份历史）",
+				cfg.LogFile, cfg.LogMaxSizeMB, cfg.LogMaxBackups)
+		}
+	}
+
 	db, err := store.Open(cfg.DBPath)
 	if err != nil {
 		logging.Fatalf("打开数据库失败：%v", err)
@@ -56,6 +68,7 @@ func main() {
 	}
 
 	svc := service.New(db, cfg)
+	defer svc.Close()
 	api := httpapi.New(db, cfg, svc)
 	scheduler := scheduler.New(db, cfg, svc)
 	scheduler.Start()

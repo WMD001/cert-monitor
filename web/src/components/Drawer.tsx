@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
+import { Icon } from './Icon.js';
 
 interface DrawerProps {
   title: string;
@@ -39,7 +40,7 @@ export function Drawer({ title, subtitle, onClose, children, footer }: DrawerPro
             {subtitle ? <div className="drawer-sub">{subtitle}</div> : null}
           </div>
           <button type="button" className="btn ghost icon" onClick={onClose} aria-label="关闭">
-            ✕
+            <Icon name="x" size={16} />
           </button>
         </div>
         <div className="drawer-body">{children}</div>

@@ -1,6 +1,7 @@
 import type {
   CertificateRecord,
   Channel,
+  CheckJob,
   CheckOutcome,
   CheckType,
   DashboardSummary,
@@ -90,6 +91,8 @@ export interface BulkCreateResult {
   invalid: BulkInvalid[];
   duplicates: string[];
   truncated: boolean;
+  /** 导入后自动触发的后台检测任务 id */
+  checkJobId?: string;
 }
 
 export const api = {
@@ -190,4 +193,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  bulkDeleteMonitors: (ids: number[]) =>
+    request<{ ok: boolean; deleted: number }>('/monitors/bulk/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+  bulkSetMonitorsEnabled: (ids: number[], enabled: boolean) =>
+    request<{ ok: boolean; updated: number }>('/monitors/bulk/enabled', {
+      method: 'POST',
+      body: JSON.stringify({ ids, enabled }),
+    }),
+  /** 发起批量检测任务（异步执行），返回任务快照 */
+  bulkCheckMonitors: (ids: number[]) =>
+    request<{ job: CheckJob }>('/monitors/bulk/check', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+  /** 轮询批量检测任务进度 */
+  getCheckJob: (id: string) =>
+    request<{ job: CheckJob }>(`/monitors/bulk/check/${encodeURIComponent(id)}`),
 };

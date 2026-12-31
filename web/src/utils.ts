@@ -1,4 +1,4 @@
-import type { MonitorStatus, Severity } from './types.js';
+import type { CheckJob, MonitorStatus, Severity } from './types.js';
 
 /** 格式化 ISO 时间戳为本地可读时间 */
 export function formatDateTime(iso: string | null | undefined): string {
@@ -141,4 +141,53 @@ export function downloadTextFile(
   document.body.removeChild(link);
   // 立刻 revoke 有些浏览器会来不及取数据，延后释放
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** 批量检测任务的结论汇总 */
+export interface CheckJobSummary {
+  total: number;
+  done: number;
+  pending: number;
+  healthy: number;
+  unhealthy: number;
+  failed: number;
+  percent: number;
+  running: boolean;
+}
+
+export function summarizeCheckJob(job: CheckJob): CheckJobSummary {
+  let healthy = 0;
+  let unhealthy = 0;
+  let failed = 0;
+  for (const item of job.items) {
+    if (item.error) {
+      failed += 1;
+    } else if (item.status === 'healthy') {
+      healthy += 1;
+    } else if (item.status) {
+      unhealthy += 1;
+    }
+  }
+  const percent = job.total > 0 ? Math.min(100, Math.round((job.done / job.total) * 100)) : 100;
+  return {
+    total: job.total,
+    done: job.done,
+    pending: Math.max(0, job.total - job.done),
+    healthy,
+    unhealthy,
+    failed,
+    percent,
+    running: job.running,
+  };
+}
+
+/** 生成「检测完成：x 个正常，y 个需关注」这样的中文摘要 */
+export function describeCheckJob(job: CheckJob): string {
+  const summary = summarizeCheckJob(job);
+  const parts: string[] = [];
+  if (summary.healthy > 0) parts.push(`${summary.healthy} 个正常`);
+  if (summary.unhealthy > 0) parts.push(`${summary.unhealthy} 个需关注`);
+  if (summary.failed > 0) parts.push(`${summary.failed} 个失败`);
+  if (parts.length === 0) return `共检测 ${summary.total} 个目标`;
+  return parts.join('，');
 }

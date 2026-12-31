@@ -64,6 +64,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *store.DB) {
 
 	svc := service.New(db, cfg)
 	api := httpapi.New(db, cfg, svc)
+	t.Cleanup(api.Close)
 
 	server := httptest.NewUnstartedServer(api.Handler())
 	// 换掉默认监听器：默认端口由系统随机分配，落在系统动态端口范围里，
@@ -516,6 +517,215 @@ func TestBulkCreate(t *testing.T) {
 	}
 	if len(items) != 1 {
 		t.Errorf("监控项数量 = %d, want 1", len(items))
+	}
+	jobID, ok := response.Body["checkJobId"].(string)
+	if !ok || jobID == "" {
+		t.Errorf("批量导入后应自动创建检测任务：%s", response.Raw)
+	}
+}
+
+// TestBulkDeleteMonitors 批量删除监控项，核对去重、不存在的 ID 与参数校验。
+func TestBulkDeleteMonitors(t *testing.T) {
+	server, _ := newTestServer(t)
+
+	ids := make([]int64, 0, 3)
+	for _, host := range []string{"a.example.com", "b.example.com", "c.example.com"} {
+		created := doJSON(t, server, http.MethodPost, "/api/monitors", map[string]any{
+			"name": host,
+			"host": host,
+		})
+		if created.Status != http.StatusCreated {
+			t.Fatalf("创建 %s 失败：%s", host, created.Raw)
+		}
+		ids = append(ids, monitorIDOf(t, created.Body))
+	}
+
+	response := doJSON(t, server, http.MethodPost, "/api/monitors/bulk/delete", map[string]any{
+		"ids": []any{ids[0], ids[1], ids[0], 999999},
+	})
+	if response.Status != http.StatusOK {
+		t.Fatalf("状态码 = %d, want %d（正文：%s）", response.Status, http.StatusOK, response.Raw)
+	}
+	if response.Body["ok"] != true || response.Body["deleted"] != float64(2) {
+		t.Errorf("响应 = %v, want ok=true deleted=2", response.Body)
+	}
+
+	list := doJSON(t, server, http.MethodGet, "/api/monitors", nil)
+	items, _ := list.Body["items"].([]any)
+	if len(items) != 1 {
+		t.Errorf("剩余监控项 = %d, want 1", len(items))
+	}
+
+	// 空数组与非法元素都应拒绝
+	for _, payload := range []map[string]any{
+		{"ids": []any{}},
+		{"ids": []any{0}},
+		{"ids": []any{"abc"}},
+		{},
+	} {
+		bad := doJSON(t, server, http.MethodPost, "/api/monitors/bulk/delete", payload)
+		if bad.Status != http.StatusBadRequest {
+			t.Errorf("非法入参 %v 状态码 = %d, want 400", payload, bad.Status)
+		}
+	}
+}
+
+// TestBulkSetEnabled 批量暂停与启用监控项。
+func TestBulkSetEnabled(t *testing.T) {
+	server, _ := newTestServer(t)
+
+	ids := make([]int64, 0, 2)
+	for _, host := range []string{"a.example.com", "b.example.com"} {
+		created := doJSON(t, server, http.MethodPost, "/api/monitors", map[string]any{
+			"name": host,
+			"host": host,
+		})
+		if created.Status != http.StatusCreated {
+			t.Fatalf("创建 %s 失败：%s", host, created.Raw)
+		}
+		ids = append(ids, monitorIDOf(t, created.Body))
+	}
+
+	paused := doJSON(t, server, http.MethodPost, "/api/monitors/bulk/enabled", map[string]any{
+		"ids": ids, "enabled": false,
+	})
+	if paused.Status != http.StatusOK || paused.Body["updated"] != float64(2) {
+		t.Fatalf("批量暂停失败：%s", paused.Raw)
+	}
+	list := doJSON(t, server, http.MethodGet, "/api/monitors", nil)
+	for _, raw := range list.Body["items"].([]any) {
+		item := raw.(map[string]any)
+		if item["enabled"] != float64(0) {
+			t.Errorf("暂停后 enabled = %v, want 0", item["enabled"])
+		}
+	}
+
+	resumed := doJSON(t, server, http.MethodPost, "/api/monitors/bulk/enabled", map[string]any{
+		"ids": ids, "enabled": true,
+	})
+	if resumed.Status != http.StatusOK || resumed.Body["updated"] != float64(2) {
+		t.Fatalf("批量启用失败：%s", resumed.Raw)
+	}
+	list = doJSON(t, server, http.MethodGet, "/api/monitors", nil)
+	for _, raw := range list.Body["items"].([]any) {
+		item := raw.(map[string]any)
+		if item["enabled"] != float64(1) {
+			t.Errorf("启用后 enabled = %v, want 1", item["enabled"])
+		}
+		if item["next_check_at"] == nil {
+			t.Errorf("启用后应立即可检测，next_check_at 不应为空")
+		}
+	}
+
+	bad := doJSON(t, server, http.MethodPost, "/api/monitors/bulk/enabled", map[string]any{
+		"ids": ids, "enabled": "yes",
+	})
+	if bad.Status != http.StatusBadRequest {
+		t.Errorf("enabled 非法类型状态码 = %d, want 400", bad.Status)
+	}
+}
+
+// TestBulkCheckMonitors 批量检测任务：异步执行、轮询进度与参数校验。
+func TestBulkCheckMonitors(t *testing.T) {
+	server, _ := newTestServer(t)
+
+	ids := make([]int64, 0, 2)
+	for _, host := range []string{"asset-a", "asset-b"} {
+		created := doJSON(t, server, http.MethodPost, "/api/monitors", map[string]any{
+			"name":              host,
+			"host":              host,
+			"check_type":        "manual",
+			"manual_expires_at": "2027-03-01",
+		})
+		if created.Status != http.StatusCreated {
+			t.Fatalf("创建 %s 失败：%s", host, created.Raw)
+		}
+		ids = append(ids, monitorIDOf(t, created.Body))
+	}
+
+	started := doJSON(t, server, http.MethodPost, "/api/monitors/bulk/check", map[string]any{
+		"ids": ids,
+	})
+	if started.Status != http.StatusAccepted {
+		t.Fatalf("状态码 = %d, want %d（正文：%s）", started.Status, http.StatusAccepted, started.Raw)
+	}
+	job, ok := started.Body["job"].(map[string]any)
+	if !ok {
+		t.Fatalf("响应缺少 job：%s", started.Raw)
+	}
+	jobID, _ := job["id"].(string)
+	if jobID == "" {
+		t.Fatalf("任务缺少 id：%s", started.Raw)
+	}
+	if job["total"] != float64(2) {
+		t.Errorf("任务 total = %v, want 2", job["total"])
+	}
+
+	var final map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := doJSON(t, server, http.MethodGet, "/api/monitors/bulk/check/"+jobID, nil)
+		if got.Status != http.StatusOK {
+			t.Fatalf("查询任务状态码 = %d（正文：%s）", got.Status, got.Raw)
+		}
+		snapshot, ok := got.Body["job"].(map[string]any)
+		if !ok {
+			t.Fatalf("查询响应缺少 job：%s", got.Raw)
+		}
+		if snapshot["running"] == false {
+			final = snapshot
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等待批量检测任务完成超时：%s", got.Raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if final["done"] != float64(2) || final["succeeded"] != float64(2) || final["failed"] != float64(0) {
+		t.Errorf("任务结论不符：%v", final)
+	}
+	if final["finishedAt"] == nil {
+		t.Errorf("已完成任务应带 finishedAt：%v", final)
+	}
+	items, ok := final["items"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("items = %v, want 长度 2 的数组", final["items"])
+	}
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		if item["done"] != true || item["status"] == nil || item["error"] != nil {
+			t.Errorf("检测项状态不符：%v", item)
+		}
+	}
+
+	// 不存在的监控项计入失败但不影响整体任务
+	withMissing := doJSON(t, server, http.MethodPost, "/api/monitors/bulk/check", map[string]any{
+		"ids": []any{ids[0], 999999},
+	})
+	if withMissing.Status != http.StatusAccepted {
+		t.Fatalf("含不存在 ID 的批量检测状态码 = %d", withMissing.Status)
+	}
+	missingJob := withMissing.Body["job"].(map[string]any)
+	if missingJob["failed"] != float64(1) || missingJob["total"] != float64(2) {
+		t.Errorf("含不存在 ID 的任务初始统计不符：%v", missingJob)
+	}
+
+	for _, payload := range []map[string]any{
+		{"ids": []any{}},
+		{"ids": []any{0}},
+		{"ids": []any{"abc"}},
+		{},
+	} {
+		bad := doJSON(t, server, http.MethodPost, "/api/monitors/bulk/check", payload)
+		if bad.Status != http.StatusBadRequest {
+			t.Errorf("非法入参 %v 状态码 = %d, want 400", payload, bad.Status)
+		}
+	}
+
+	notFound := doJSON(t, server, http.MethodGet, "/api/monitors/bulk/check/not-exist", nil)
+	if notFound.Status != http.StatusNotFound {
+		t.Errorf("不存在任务状态码 = %d, want 404", notFound.Status)
 	}
 }
 

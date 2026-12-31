@@ -48,9 +48,10 @@
 
 ### 界面
 
-总览仪表盘（状态分布、需关注目标、最近事件）· 监控目标管理（增删改查、立即检测、筛选搜索）  
-· 批量导入（实时解析预览）· 详情页（证书信息、证书链可视化、采集历史、相关事件）  
-· 事件中心 · 通知设置（增删渠道与发送测试通知）
+总览仪表盘（状态分布、需关注目标、最近事件）· 监控目标管理（增删改查、立即检测、筛选搜索、  
+批量启用/暂停/删除与批量检测）· 批量导入（实时解析预览，导入后立即自动检测）  
+· 详情页（证书信息、证书链可视化、采集历史、相关事件）· 事件中心 · 通知设置（增删渠道与发送测试通知）  
+· 自定义 SVG 图标与无原生弹窗的交互（确认弹窗、右上角轻提示）
 
 ---
 
@@ -183,7 +184,8 @@ sudo ./install-service.sh
 ### 路径与日常运维
 
 两种方式一致：`cert-monitor.yml`、`systemd/` 下的 unit 与 `data/` 都在应用目录内；
-`/etc/systemd/system` 中仅由 systemctl 建立指向应用目录 unit 的软链，运行日志由 journald 管理。
+`/etc/systemd/system` 中仅由 systemctl 建立指向应用目录 unit 的软链；运行日志同时输出到 journald
+与 `data/logs/cert-monitor.log`（按大小轮转，见下节日志配置）。
 
 ```bash
 systemctl status cert-monitor.service           # 状态
@@ -213,7 +215,7 @@ bash tests/linux-install-test.sh
 检查周期（默认 `1440` 分钟）、到期预警提前天数与启用状态。
 
 「监控目标」页 → 「批量导入」支持粘贴域名列表，输入时由后端解析并实时预览  
-（可导入 / 重复 / 无效条数），确认后写入：
+（可导入 / 重复 / 无效条数），确认后写入，并**立即自动发起一次后台检测**（弹窗内展示检测进度与结论）：
 
 | 写法                                | 说明                         |
 | --------------------------------- | -------------------------- |
@@ -227,6 +229,10 @@ bash tests/linux-install-test.sh
 
 规则：域名归一化（转小写、去结尾点）；批内重复自动去重；默认跳过系统已有相同「域名 + 端口」；  
 单次上限 500 条；网址协议只做校验（仅 http/https），不参与端口推断。
+
+「监控目标」列表支持勾选多条后**批量检测、批量启用、批量暂停、批量删除**；全选作用于当前筛选结果。  
+批量检测在后台并发执行并显示进度条，完成后弹出结果摘要；批量删除使用页面内自定义确认弹窗，  
+级联清理相关采集历史与事件；单次批量操作上限 500 条。页面所有确认操作均不再使用浏览器原生弹窗。
 
 ### 手动到期提醒
 
@@ -324,6 +330,9 @@ systemd 部署时 unit 通过 `MON_CONFIG_FILE` 指向应用目录内的 YAML；
 | `mon_retention_cleanup_interval_ms` / `MON_…` | `21600000`               | 清理任务间隔（6 小时）                                           |
 | `mon_base_url` / `MON_BASE_URL`           | 空                            | 对外站点根地址，用于在通知消息里附带回链                                   |
 | `mon_log_level` / `MON_LOG_LEVEL`         | `info`                       | `fatal`/`error`/`warn`/`info`/`debug`/`trace`/`silent` |
+| `mon_log_file` / `MON_LOG_FILE`           | `<mon_data_dir>/logs/cert-monitor.log` | 运行日志文件路径；相对路径相对配置文件目录解析，设为 `off` / `none` 关闭文件输出（仅保留控制台/journald） |
+| `mon_log_max_size_mb` / `MON_LOG_MAX_SIZE_MB` | `10`                     | 单个日志文件大小上限（MB），超过后轮转 |
+| `mon_log_max_backups` / `MON_LOG_MAX_BACKUPS` | `5`                      | 轮转后保留的历史日志份数（`cert-monitor.log.1` … `.N`） |
 | `mon_backup_keep` / `MON_BACKUP_KEEP`     | `14`                         | `cert-monitor backup` 保留份数（systemd timer 与包装脚本均生效，`--keep` 可单次覆盖） |
 | `mon_web_dist` / `MON_WEB_DIST`           | `<仓库>/web/dist`             | 前端静态产物目录，存在时由后端同源托管                                     |
 
@@ -342,7 +351,11 @@ systemd 部署时 unit 通过 `MON_CONFIG_FILE` 指向应用目录内的 YAML；
 | GET              | `/api/dashboard/summary`         | 仪表盘汇总                                  |
 | GET/POST         | `/api/monitors`                  | 监控项列表 / 新建                             |
 | POST             | `/api/monitors/bulk/preview`     | 批量导入解析预览（不写入）                          |
-| POST             | `/api/monitors/bulk`             | 批量导入                                   |
+| POST             | `/api/monitors/bulk`             | 批量导入（响应带 `checkJobId`，已自动发起一次后台检测） |
+| POST             | `/api/monitors/bulk/delete`      | 批量删除（`{"ids":[...]}`，上限 500）            |
+| POST             | `/api/monitors/bulk/enabled`     | 批量启用/暂停（`{"ids":[...],"enabled":true}`）  |
+| POST             | `/api/monitors/bulk/check`       | 发起批量检测任务（`{"ids":[...]}`，异步执行，返回 202 与 `job`） |
+| GET              | `/api/monitors/bulk/check/:jobId` | 查询批量检测任务进度（返回 `job`，含逐项状态与汇总计数）  |
 | GET/PATCH/DELETE | `/api/monitors/:id`              | 监控项详情 / 修改 / 删除                        |
 | POST             | `/api/monitors/:id/check`        | 立即检测一次                                 |
 | GET              | `/api/monitors/:id/certificates` | 证书采集历史                                 |

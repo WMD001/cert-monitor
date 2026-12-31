@@ -115,6 +115,29 @@ export interface CheckOutcome {
   notification: { sent: number; failed: number } | null;
 }
 
+export interface CheckJobItem {
+  monitorId: number;
+  name: string;
+  host: string;
+  port: number;
+  done: boolean;
+  status: MonitorStatus | null;
+  error: string | null;
+}
+
+/** 批量检测任务（异步执行，前端按 id 轮询进度） */
+export interface CheckJob {
+  id: string;
+  total: number;
+  done: number;
+  succeeded: number;
+  failed: number;
+  running: boolean;
+  startedAt: string;
+  finishedAt: string | null;
+  items: CheckJobItem[];
+}
+
 export interface DashboardSummary {
   totals: {
     monitors: number;

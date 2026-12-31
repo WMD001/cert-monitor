@@ -1,5 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
+import { ConfirmDialog } from './ConfirmDialog.js';
+import { Icon } from './Icon.js';
 import { Modal } from './Modal.js';
 import {
   parseChannelsImport,
@@ -39,6 +41,7 @@ export function ChannelImportModal({
   const [mode, setMode] = useState<ChannelImportMode>('merge');
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmReplace, setConfirmReplace] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const preview = useMemo(() => parseChannelsImport(text), [text]);
@@ -53,16 +56,8 @@ export function ChannelImportModal({
     }
   };
 
-  const submit = async (): Promise<void> => {
+  const performImport = async (): Promise<void> => {
     setError(null);
-    if (!preview.ok) {
-      setError(preview.error ?? '文件内容有问题，请修正后再导入');
-      return;
-    }
-    if (mode === 'replace' && !window.confirm('覆盖导入会先清空当前所有通知渠道，确定继续？')) {
-      return;
-    }
-
     setImporting(true);
     try {
       const result = await api.importChannels({
@@ -73,7 +68,7 @@ export function ChannelImportModal({
       if (result.created > 0) parts.push(`新增 ${result.created} 条`);
       if (result.updated > 0) parts.push(`覆盖 ${result.updated} 条`);
       if (result.removed > 0) parts.push(`清空 ${result.removed} 条`);
-      // 结论交给外层用内联提示展示，弹窗自己关掉
+      // 结论交给外层用轻提示展示，弹窗自己关掉
       onImported(`导入完成：${parts.join('，') || '没有变化'}`);
       onClose();
     } catch (cause) {
@@ -81,6 +76,19 @@ export function ChannelImportModal({
     } finally {
       setImporting(false);
     }
+  };
+
+  const submit = (): void => {
+    setError(null);
+    if (!preview.ok) {
+      setError(preview.error ?? '文件内容有问题，请修正后再导入');
+      return;
+    }
+    if (mode === 'replace') {
+      setConfirmReplace(true);
+      return;
+    }
+    void performImport();
   };
 
   return (
@@ -101,7 +109,7 @@ export function ChannelImportModal({
           <button
             type="button"
             className="btn primary"
-            onClick={() => void submit()}
+            onClick={submit}
             disabled={importing || !preview.ok}
           >
             {importing ? '导入中…' : `导入 ${preview.channels.length} 条`}
@@ -132,6 +140,7 @@ export function ChannelImportModal({
             onClick={() => fileInput.current?.click()}
             disabled={importing}
           >
+            <Icon name="upload" size={14} />
             选择 JSON 文件
           </button>
           <button
@@ -140,6 +149,7 @@ export function ChannelImportModal({
             onClick={() => setText('')}
             disabled={importing || !text}
           >
+            <Icon name="trash" size={14} />
             清空
           </button>
         </div>
@@ -233,6 +243,21 @@ export function ChannelImportModal({
             </table>
           </div>
         </div>
+      ) : null}
+
+      {confirmReplace ? (
+        <ConfirmDialog
+          title="覆盖导入通知渠道"
+          message="覆盖导入会先清空当前所有通知渠道，再写入文件里的配置，此操作无法撤销。确定继续？"
+          confirmLabel="清空并导入"
+          danger
+          busy={importing}
+          onConfirm={() => {
+            setConfirmReplace(false);
+            void performImport();
+          }}
+          onCancel={() => setConfirmReplace(false)}
+        />
       ) : null}
     </Modal>
   );

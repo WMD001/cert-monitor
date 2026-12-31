@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
+import { Icon } from '../components/Icon.js';
 import { SeverityBadge, StatusBadge } from '../components/StatusBadge.js';
 import { useAsync } from '../hooks.js';
 import { EVENT_TYPE_LABELS } from '../types.js';
@@ -30,6 +31,7 @@ export default function Dashboard(): React.JSX.Element {
         </div>
         <div className="page-actions">
           <button type="button" className="btn" onClick={reload}>
+            <Icon name="refresh" size={15} />
             刷新
           </button>
           <button
@@ -37,6 +39,7 @@ export default function Dashboard(): React.JSX.Element {
             className="btn primary"
             onClick={() => navigate('/monitors')}
           >
+            <Icon name="shield" size={15} />
             管理监控目标
           </button>
         </div>
@@ -92,7 +95,8 @@ export default function Dashboard(): React.JSX.Element {
               onClick={() => navigate('/events')}
               style={{ padding: 0 }}
             >
-              查看事件 →
+              查看事件
+              <Icon name="chevronRight" size={13} />
             </button>
           </div>
         </div>
@@ -106,7 +110,9 @@ export default function Dashboard(): React.JSX.Element {
           </div>
           {data.attention.length === 0 ? (
             <div className="empty">
-              <div className="icon">✓</div>
+              <div className="icon">
+                <Icon name="checkCircle" size={30} />
+              </div>
               <p>所有证书状态正常</p>
               <div className="sub">新增监控目标后这里会显示异常的证书</div>
             </div>
@@ -159,7 +165,9 @@ export default function Dashboard(): React.JSX.Element {
           <div className="panel-body">
             {data.recentEvents.length === 0 ? (
               <div className="empty">
-                <div className="icon">◔</div>
+                <div className="icon">
+                  <Icon name="clock" size={30} />
+                </div>
                 <p>暂无事件</p>
               </div>
             ) : (

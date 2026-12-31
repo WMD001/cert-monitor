@@ -84,6 +84,12 @@ type Config struct {
 	BaseURL string
 	// LogLevel 日志级别
 	LogLevel string
+	// LogFile 运行日志文件路径；为空表示不写文件
+	LogFile string
+	// LogMaxSizeMB 单个日志文件大小上限（MB），超过后轮转
+	LogMaxSizeMB int
+	// LogMaxBackups 日志文件保留的历史份数（.1 ~ .N）
+	LogMaxBackups int
 	// BackupKeep 备份脚本保留的快照份数
 	BackupKeep int
 
@@ -141,17 +147,28 @@ func Load(configPath string) (*Config, error) {
 	cfg.DataDir = resolvePath(cfg.DataDir, baseDir)
 	cfg.DBPath = resolvePath(cfg.DBPath, baseDir)
 	cfg.WebDist = resolvePath(cfg.WebDist, baseDir)
+	// 日志文件默认放在数据目录的 logs 子目录；显式配置 off / none 可关闭文件输出
+	switch strings.ToLower(strings.TrimSpace(cfg.LogFile)) {
+	case "":
+		cfg.LogFile = filepath.Join(cfg.DataDir, "logs", "cert-monitor.log")
+	case "off", "none":
+		cfg.LogFile = ""
+	default:
+		cfg.LogFile = resolvePath(cfg.LogFile, baseDir)
+	}
 	return cfg, nil
 }
 
 // defaults 返回内置默认配置。
 func defaults() *Config {
 	return &Config{
-		Host:       "127.0.0.1",
-		Port:       7071,
-		BaseURL:    "",
-		LogLevel:   "info",
-		BackupKeep: 14,
+		Host:          "127.0.0.1",
+		Port:          7071,
+		BaseURL:       "",
+		LogLevel:      "info",
+		LogMaxSizeMB:  10,
+		LogMaxBackups: 5,
+		BackupKeep:    14,
 
 		Scheduler: Scheduler{
 			TickMs:      30_000,
@@ -245,7 +262,8 @@ func applyEnv(cfg *Config) {
 // configKeys 列出所有受支持的配置键（不含 mon_ 前缀）。
 var configKeys = []string{
 	"mon_host", "mon_port", "mon_data_dir", "mon_db_path", "mon_web_dist",
-	"mon_base_url", "mon_log_level", "mon_backup_keep",
+	"mon_base_url", "mon_log_level", "mon_log_file", "mon_log_max_size_mb", "mon_log_max_backups",
+	"mon_backup_keep",
 	"mon_scheduler_tick_ms", "mon_check_concurrency", "mon_check_timeout_ms",
 	"mon_default_port", "mon_default_frequency_minutes",
 	"mon_allow_private_targets", "mon_cors_origins",
@@ -274,6 +292,12 @@ func applyValue(cfg *Config, key string, raw string) {
 		cfg.BaseURL = raw
 	case "mon_log_level":
 		cfg.LogLevel = raw
+	case "mon_log_file":
+		cfg.LogFile = raw
+	case "mon_log_max_size_mb":
+		cfg.LogMaxSizeMB = parseInt(raw, cfg.LogMaxSizeMB)
+	case "mon_log_max_backups":
+		cfg.LogMaxBackups = parseInt(raw, cfg.LogMaxBackups)
 	case "mon_backup_keep":
 		cfg.BackupKeep = parseInt(raw, cfg.BackupKeep)
 	case "mon_scheduler_tick_ms":

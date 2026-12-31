@@ -1,5 +1,6 @@
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api.js';
+import { Icon } from '../components/Icon.js';
 import { SeverityBadge, StatusBadge } from '../components/StatusBadge.js';
 import { useAsync } from '../hooks.js';
 import type { CertificateRecord } from '../types.js';
@@ -77,11 +78,13 @@ export default function MonitorDetail(): React.JSX.Element {
         style={{ marginBottom: 12 }}
         onClick={() => navigate('/monitors')}
       >
-        ← 返回监控目标
+        <Icon name="arrowLeft" size={14} />
+        返回监控目标
       </button>
 
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: -40, marginBottom: 8 }}>
         <button type="button" className="btn sm" onClick={reload}>
+          <Icon name="refresh" size={14} />
           刷新数据
         </button>
       </div>

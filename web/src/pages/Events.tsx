@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
+import { Icon } from '../components/Icon.js';
 import { SeverityBadge } from '../components/StatusBadge.js';
 import { useAsync } from '../hooks.js';
 import { EVENT_TYPE_LABELS } from '../types.js';
@@ -80,7 +81,9 @@ export default function Events(): React.JSX.Element {
           </div>
         ) : items.length === 0 ? (
           <div className="empty">
-            <div className="icon">◔</div>
+            <div className="icon">
+              <Icon name="inbox" size={30} />
+            </div>
             <p>{filter === 'open' ? '没有待处理事件' : '暂无事件记录'}</p>
             <div className="sub">
               {filter === 'open' ? '所有告警都已确认' : '状态变化时会在这里留下记录'}
@@ -113,10 +116,11 @@ export default function Events(): React.JSX.Element {
                       <button
                         type="button"
                         className="btn ghost sm"
-                        style={{ padding: 0, marginRight: 10 }}
+                        style={{ padding: 0, marginRight: 10, display: 'inline-flex', alignItems: 'center', gap: 2 }}
                         onClick={() => navigate(`/monitors/${event.monitor_id}`)}
                       >
-                        {event.monitor_name ?? `监控 #${event.monitor_id}`} →
+                        {event.monitor_name ?? `监控 #${event.monitor_id}`}
+                        <Icon name="chevronRight" size={12} />
                       </button>
                       {relativeTime(event.created_at)} · {formatDateTime(event.created_at)}
                     </div>
@@ -128,6 +132,7 @@ export default function Events(): React.JSX.Element {
                       disabled={busyId === event.id}
                       onClick={() => void ack(event.id)}
                     >
+                      <Icon name={busyId === event.id ? 'loader' : 'check'} size={13} className={busyId === event.id ? 'spin' : undefined} />
                       {busyId === event.id ? '处理中…' : '确认'}
                     </button>
                   )}

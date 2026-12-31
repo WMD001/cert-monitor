@@ -4,8 +4,9 @@
 // trace < debug < info < warn < error < fatal < silent。
 // 低于当前级别的日志会被直接丢弃，因此 mon_log_level 能真正控制日志量。
 //
-// 输出流向：debug / info 走 stdout，warn / error / fatal 走 stderr，
+// 控制台输出流向：debug / info 走 stdout，warn / error / fatal 走 stderr，
 // 守护脚本会把两者分别落到 server-YYYY-MM-DD.log 与 server-error-YYYY-MM-DD.log。
+// 配置了 mon_log_file（默认开启）时，所有级别的日志会同时写入该文件并按大小轮转。
 package logging
 
 import (
@@ -72,10 +73,12 @@ func ParseLevel(raw string) Level {
 }
 
 var (
-	mu     sync.RWMutex
-	level  = LevelInfo
-	stdout = log.New(os.Stdout, "", log.LstdFlags)
-	stderr = log.New(os.Stderr, "", log.LstdFlags)
+	mu         sync.RWMutex
+	level      = LevelInfo
+	stdout     = log.New(os.Stdout, "", log.LstdFlags)
+	stderr     = log.New(os.Stderr, "", log.LstdFlags)
+	fileLogger *log.Logger
+	fileWriter *rotatingFileWriter
 )
 
 // SetLevel 设置全局日志级别。
@@ -92,7 +95,7 @@ func GetLevel() Level {
 	return level
 }
 
-// SetOutputs 替换输出目标，主要给测试用。
+// SetOutputs 替换控制台输出目标，主要给测试用。
 func SetOutputs(out, errOut io.Writer) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -100,68 +103,112 @@ func SetOutputs(out, errOut io.Writer) {
 	stderr = log.New(errOut, "", log.LstdFlags)
 }
 
-// enabled 判断某级别是否需要输出。
-func enabled(l Level) bool {
-	mu.RLock()
-	defer mu.RUnlock()
-	return l >= level
+// InitFile 启用运行日志文件输出。
+//
+// path 为空表示不写文件；maxBytes <= 0 时按 10MB 处理；maxBackups < 0 视为 0。
+// 同一文件路径重复初始化时会先关闭旧句柄，避免文件占用（Windows 上尤其明显）。
+func InitFile(path string, maxBytes int64, maxBackups int) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		CloseFile()
+		return nil
+	}
+	if maxBytes <= 0 {
+		maxBytes = 10 * 1024 * 1024
+	}
+	if maxBackups < 0 {
+		maxBackups = 0
+	}
+
+	writer, err := newRotatingFileWriter(path, maxBytes, maxBackups)
+	if err != nil {
+		return err
+	}
+
+	mu.Lock()
+	old := fileWriter
+	fileWriter = writer
+	fileLogger = log.New(writer, "", log.LstdFlags)
+	mu.Unlock()
+
+	if old != nil {
+		_ = old.Close()
+	}
+	return nil
 }
 
-// output 按级别选择 stdout 或 stderr。
-func output(l Level) *log.Logger {
-	mu.RLock()
-	defer mu.RUnlock()
-	if l >= LevelWarn {
-		return stderr
+// CloseFile 关闭并停用日志文件输出。
+func CloseFile() {
+	mu.Lock()
+	old := fileWriter
+	fileWriter = nil
+	fileLogger = nil
+	mu.Unlock()
+	if old != nil {
+		_ = old.Close()
 	}
-	return stdout
+}
+
+// logf 统一输出：按级别选控制台流向，并同步写入日志文件。
+func logf(l Level, format string, args ...any) {
+	mu.RLock()
+	if l < level {
+		mu.RUnlock()
+		return
+	}
+	target := stdout
+	if l >= LevelWarn {
+		target = stderr
+	}
+	file := fileLogger
+	mu.RUnlock()
+
+	message := fmt.Sprintf("["+l.String()+"] "+format, args...)
+	target.Print(message)
+	if file != nil {
+		file.Print(message)
+	}
 }
 
 // Tracef 记录 trace 级别日志。
 func Tracef(format string, args ...any) {
-	if !enabled(LevelTrace) {
-		return
-	}
-	output(LevelTrace).Printf("[TRACE] "+format, args...)
+	logf(LevelTrace, format, args...)
 }
 
 // Debugf 记录 debug 级别日志。
 func Debugf(format string, args ...any) {
-	if !enabled(LevelDebug) {
-		return
-	}
-	output(LevelDebug).Printf("[DEBUG] "+format, args...)
+	logf(LevelDebug, format, args...)
 }
 
 // Infof 记录 info 级别日志。
 func Infof(format string, args ...any) {
-	if !enabled(LevelInfo) {
-		return
-	}
-	output(LevelInfo).Printf("[INFO] "+format, args...)
+	logf(LevelInfo, format, args...)
 }
 
 // Warnf 记录 warn 级别日志。
 func Warnf(format string, args ...any) {
-	if !enabled(LevelWarn) {
-		return
-	}
-	output(LevelWarn).Printf("[WARN] "+format, args...)
+	logf(LevelWarn, format, args...)
 }
 
 // Errorf 记录 error 级别日志。
 func Errorf(format string, args ...any) {
-	if !enabled(LevelError) {
-		return
-	}
-	output(LevelError).Printf("[ERROR] "+format, args...)
+	logf(LevelError, format, args...)
 }
 
 // Fatalf 记录 fatal 级别日志并退出进程。
 //
-// 无论当前日志级别如何，fatal 级别一定会输出。
+// 无论当前日志级别如何，fatal 级别一定会输出到控制台与日志文件。
 func Fatalf(format string, args ...any) {
-	stderr.Printf("[FATAL] "+format, args...)
+	mu.RLock()
+	target := stderr
+	file := fileLogger
+	mu.RUnlock()
+
+	message := fmt.Sprintf("[FATAL] "+format, args...)
+	target.Print(message)
+	if file != nil {
+		file.Print(message)
+	}
 	os.Exit(1)
 }
 
